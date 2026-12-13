@@ -435,6 +435,39 @@ function createWindow() {
     }
   });
   win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
+  // Bluetooth: no chooser window, Notch Desktop picks the Notch itself (see bleScan)
+  win.webContents.on('select-bluetooth-device', (event, devices, callback) => {
+    event.preventDefault();
+    if (!bleWait || bleWait.done) { callback(''); return; }
+    bleWait.callback = callback;
+    const d = devices.find((x) => /^Notch-/i.test(x.deviceName || '')) || devices[0];   // already filtered by service
+    if (d) { bleWait.done = true; clearTimeout(bleWait.timer); callback(d.deviceId); }
+  });
+}
+
+// ---------------- Bluetooth: a new Notch nearby that needs setting up (firmware ble_setup.h) ----------------
+// The page asks Web Bluetooth for a device with Notch's set-up service; this runs that with a "user gesture" (Web
+// Bluetooth needs one) and answers the chooser by itself: the first Notch found, or nothing after `ms`.
+let bleWait = null;
+async function bleScan(ms = 8000) {
+  if (!win || win.isDestroyed()) return { error: 'No window.' };
+  if (bleWait && !bleWait.done) return { error: 'Already looking.' };
+  const w = bleWait = { done: false, callback: null };
+  w.timer = setTimeout(() => { if (!w.done) { w.done = true; if (w.callback) w.callback(''); } }, ms);
+  try {
+    return await win.webContents.executeJavaScript('window.notchBleRequest()', true);
+  } catch (e) {
+    return { error: String((e && e.message) || e) };
+  } finally {
+    w.done = true;
+    clearTimeout(w.timer);
+  }
+}
+function bleFound(r) {
+  if (!r || !Notification.isSupported() || (win && win.isVisible() && win.isFocused())) return;
+  const n = new Notification({ title: 'A new Notch is nearby', body: `${r.name || 'Notch'} needs setting up. Click to set it up.` });
+  n.on('click', () => showWindow({ view: 'home' }));
+  n.show();
 }
 
 function showWindow({ inactive = false, view = '' } = {}) {
@@ -583,6 +616,7 @@ function state() {
     meeting: meetings ? meetings.info() : null,
     meetingsAvailable: !!(meetings && meetings.available()),
     defaultServer: DEFAULT_SERVER,
+    selftest: !!process.env.NOTCH_SELFTEST,
   };
 }
 
@@ -697,7 +731,8 @@ function setupIpc() {
   const REPLY = { track: 'track_result', alert_action: 'alert_result', quiet: 'quiet_state', alert_prefs: 'quiet_state',
     automations: 'automations', automation_save: 'automations', automation_delete: 'automations', automation_run: 'automation_result',
     robot: 'robot', conversations_search: 'conversations_search', pins: 'pins', pin: 'pins', unpin: 'pins',
-    conversation_delete: 'conversation_deleted', conversation_handoff: 'handoff_result', brief: 'brief' };
+    conversation_delete: 'conversation_deleted', conversation_handoff: 'handoff_result', brief: 'brief',
+    robot_ticket: 'robot_ticket', robots: 'robots' };
   const SLOW = { automation_run: 90000, conversation_handoff: 90000, alert_action: 60000 };
   ipcMain.handle('server', (_e, msg) => {
     const type = msg && REPLY[msg.type];
@@ -707,6 +742,8 @@ function setupIpc() {
     return conn.status().state === 'connected' ? conn.request(m, type, SLOW[m.type] || 15000) : { error: 'Not connected to Notch.' };
   });
   ipcMain.handle('snip', () => snipAndAsk());
+  ipcMain.handle('ble:scan', (_e, ms) => bleScan(Math.min(Math.max(Number(ms) || 8000, 2000), 30000)));
+  ipcMain.handle('ble:found', (_e, r) => bleFound(r));
   // WhatsApp on this computer (tools/whatsapp.js)
   const wa = () => tools.loaded.whatsapp;
   const waStatus = async () => {

@@ -14,6 +14,12 @@ Accounts, robots and who owns what: Notch as a hosted service.
               be claimed by anyone else until its owner releases it.
   Computers   the app's "Add a computer" makes a code; Notch Desktop swaps it for a token (POST /api/pair) that belongs
               to that account.
+  Bluetooth   setting a robot up from Notch Desktop / the app (firmware ble_setup.h): the app gets a one-time claim
+  set-up      ticket for its account (POST /api/account/robot-ticket, or ws robot_ticket) and hands it to the robot over
+              Bluetooth with the Wi-Fi. The robot brings it when it signs in (auth "ticket", or a "ticket" message while
+              it waits): it's added to that account with no code. Being next to the robot is the proof it's in your
+              hands. The owner's account may add any robot this way (a new one is marked sold to the owner); other
+              accounts only a robot sold to their email.
 
 One brain for now: Notch's memory, chats and settings are the owner's (the first account made on this server). Other
 accounts can sign in, claim robots and add computers, but their robots and apps aren't let into Notch until each
@@ -48,10 +54,12 @@ ACCOUNTS_FILE = "accounts.json"    # inside data/
 ROBOTS_FILE = "robots.json"
 SESSION_DAYS = 90
 CLAIM_TTL = 900                    # a robot's claim code lasts 15 minutes, then it shows a new one
+TICKET_TTL = 900                   # a Bluetooth set-up ticket lasts 15 minutes and works once
 MAX_PENDING = 100                  # unknown robots waiting to be sold (a flood of fakes can't fill the disk)
 EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,190}\.[a-z]{2,}$", re.I)
 
 _claims: dict = {}                 # serial -> {"code", "exp"}
+_tickets: dict = {}                # sha(ticket) -> {"account", "exp"}  (Bluetooth set-up, works once)
 _bad: dict = {}                    # who -> recent failed sign-ins / claims
 _rtt: dict = {}                    # serial -> {"ms", "at", "avg"}
 
@@ -327,6 +335,55 @@ async def release(body: SerialBody, request: Request):
     return {"ok": True}
 
 
+def new_ticket(acc_id: str) -> dict:
+    """A one-time ticket the app gives a robot over Bluetooth: the robot brings it back and joins this account."""
+    now = time.time()
+    for k in [k for k, t in _tickets.items() if t["exp"] < now]:
+        _tickets.pop(k)
+    tok = secrets.token_urlsafe(24)                  # 32 characters: A-Z a-z 0-9 - _
+    _tickets[_sha(tok)] = {"account": acc_id, "exp": now + TICKET_TTL}
+    return {"ticket": tok, "expires_in": TICKET_TTL}
+
+
+def use_ticket(r: dict, ticket: str) -> str:
+    """The robot r (a dict from robots.json, changed in place) brought a set-up ticket. Returns what happened."""
+    t = _tickets.pop(_sha(str(ticket)[:64]), None)
+    serial = r["serial"]
+    if not t or t["exp"] < time.time():
+        activity.log("warn", f"robot {serial}: its set-up ticket was wrong or expired (it shows a code instead)")
+        return "expired"
+    acc = account(t["account"])
+    if not acc:
+        return "no account"
+    if r["status"] == "blocked":
+        return "blocked"
+    if r.get("account") == acc["id"]:
+        return "already yours"
+    if r.get("account"):
+        activity.log("warn", f"robot {serial} already belongs to another account: set-up ticket from {acc['email']} ignored")
+        return "taken"
+    if acc["id"] != owner_id() and not (r["status"] == "sold" and r.get("sold_to", "").lower() == acc["email"]):
+        activity.log("warn", f"robot {serial}: set up by {acc['email']}, but it wasn't sold to that email")
+        return "not sold to you"
+    if r["status"] == "pending":                     # the owner's own robot: setting it up activates it
+        r["status"], r["sold_to"] = "sold", acc["email"]
+    r["account"], r["claimed_at"] = acc["id"], time.time()
+    _claims.pop(serial, None)
+    activity.log("session", f"robot {serial} added to {acc['email']} (set up over Bluetooth, no code)")
+    return "added"
+
+
+@router.post("/api/account/robot-ticket")
+async def robot_ticket(request: Request):
+    acc = _session_account(request)
+    return {**new_ticket(acc["id"]), "url": public_url(request)}
+
+
+def robots_of(acc_id) -> list:
+    """The robots in this account, as the apps show them (online, claimed, latency)."""
+    return [_robot_view(r) for r in _robots() if acc_id and r.get("account") == acc_id]
+
+
 @router.post("/api/account/computer-code")
 async def computer_code(request: Request):
     import desktop_bridge
@@ -425,6 +482,8 @@ async def robot_login(ws: WebSocket):
         await ws.close(code=4403)
         return None
     r["last_seen"], r["fw"] = now, str(m.get("fw", ""))[:40]
+    if m.get("ticket"):                     # set up over Bluetooth: join the account that sent the ticket
+        use_ticket(r, m["ticket"])
     _save(ROBOTS_FILE, robots)
 
     if r["status"] == "blocked":
@@ -457,10 +516,20 @@ async def robot_login(ws: WebSocket):
                 await ws.send_json({"type": "ready", "serial": serial})
                 ok = True
                 return serial
-            try:                                # answer pings / notice it leaving while we wait
+            try:                                # answer pings / notice it leaving / a ticket, while we wait
                 m = await asyncio.wait_for(ws.receive(), 3)
                 if m.get("type") == "websocket.disconnect":
                     return None
+                try:
+                    j = json.loads(m.get("text") or "null")
+                except ValueError:
+                    j = None
+                if isinstance(j, dict) and j.get("type") == "ticket" and j.get("ticket"):
+                    robots = _robots()
+                    rr = next((x for x in robots if x["serial"] == serial), None)
+                    if rr is not None:
+                        use_ticket(rr, j["ticket"])
+                        _save(ROBOTS_FILE, robots)
             except asyncio.TimeoutError:
                 pass
     except Exception:

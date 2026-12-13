@@ -240,6 +240,20 @@ code { font: 12px var(--mono); background: var(--surface2); padding: 1px 5px; bo
 .qr { width: 220px; height: 220px; border-radius: 14px; border: 1px solid var(--line); padding: 8px; background: var(--surface); }
 .code { font: 600 26px/1 var(--mono); letter-spacing: .2em; margin: 18px 0 6px; }
 details.adv { margin-top: 10px; }
+.wlist { max-height: 240px; overflow-y: auto; border: 1px solid var(--line); border-radius: 12px; margin: 14px 0 10px; text-align: left; }
+.wrow { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 14px; background: none; border: 0; border-top: 1px solid var(--line); color: var(--ink); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+.wrow:first-child { border-top: 0; }
+.wrow:hover { background: var(--surface2); }
+.wrow.on { background: var(--surface2); font-weight: 500; }
+.wrow .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wlock { width: 14px; height: 14px; fill: none; stroke: var(--ink3); stroke-width: 2; flex: none; }
+.wbars { display: inline-flex; align-items: flex-end; gap: 2px; height: 12px; flex: none; }
+.wbars i { width: 3px; background: var(--line); border-radius: 1px; }
+.wbars i:nth-child(1) { height: 5px; } .wbars i:nth-child(2) { height: 8px; } .wbars i:nth-child(3) { height: 12px; }
+.wbars.b1 i:nth-child(1), .wbars.b2 i:nth-child(-n+2), .wbars.b3 i { background: var(--ink2); }
+.winput { width: 100%; box-sizing: border-box; margin-top: 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; color: var(--ink); font: inherit; outline: none; }
+.winput:focus { border-color: var(--ink3); }
+.werr { color: var(--danger) !important; }
 .pcard p.sub { color: var(--ink2); font-size: 13.5px; margin: 2px 0 12px; }
 .pcard .sub { color: var(--ink3); font-size: 12.5px; }
 .pcard .prow { display: flex; gap: 8px; margin-bottom: 10px; }

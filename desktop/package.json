@@ -47,7 +47,9 @@
         "NSDesktopFolderUsageDescription": "Notch Desktop finds, moves and converts files on your Desktop when you ask it to.",
         "NSDocumentsFolderUsageDescription": "Notch Desktop finds, moves and converts files in Documents when you ask it to.",
         "NSDownloadsFolderUsageDescription": "Notch Desktop finds, moves and converts files in Downloads when you ask it to.",
-        "NSMicrophoneUsageDescription": "Talk to Notch from this computer, and record meetings for notes when you ask."
+        "NSMicrophoneUsageDescription": "Talk to Notch from this computer, and record meetings for notes when you ask.",
+        "NSBluetoothAlwaysUsageDescription": "Notch Desktop finds a new Notch nearby over Bluetooth to give it your Wi-Fi and add it to your account.",
+        "NSBluetoothPeripheralUsageDescription": "Notch Desktop finds a new Notch nearby over Bluetooth to give it your Wi-Fi and add it to your account."
       },
       "files": [
         "!assets/bin/*.exe"

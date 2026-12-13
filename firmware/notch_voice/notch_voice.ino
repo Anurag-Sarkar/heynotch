@@ -44,6 +44,7 @@
 #include "secrets.h"     // SERVER_HOST (your Notch website), optional built-in WIFI_SSID / WIFI_PASS
 #include "cloud_ca.h"    // root certificates for the website (wss://SERVER_HOST)
 #include "identity.h"    // this robot's serial and its own key (signs in with it)
+#include "ble_setup.h"   // set-up over Bluetooth LE from Notch Desktop / the Notch app (no Wi-Fi to join, no code)
 #include "wifi_setup.h"  // "Notch-XXXXXX" set-up network: Wi-Fi from a phone
 // -------------------------------------------------------------------------------------------------
 
@@ -124,7 +125,8 @@ float volumeDb = VOLUME_REF_DB;
 // The apps show the firmware version, Wi-Fi strength and uptime (sent every 30 s), and can mute the microphone:
 // muted, Notch doesn't listen for "Hey Notch" at all (privacy) and its eyes look sleepy. Pressing the button
 // turns the microphone back on. The server remembers mute and sends it again in device_config.
-#define FW_VERSION "2.0.0"   // 2.x: signs in with its own key, website only, Wi-Fi set-up from a phone
+#define FW_VERSION "2.1.0"   // 2.1: set-up over Bluetooth (Wi-Fi + account, no code); 2.x: own key, website only
+const char* fwVersion() { return FW_VERSION; }
 bool micMuted = false;
 uint32_t statusDue = 0;
 void setMuted(bool on, bool tell);
@@ -469,17 +471,48 @@ bool jsonStr(const char* msg, const char* key, char* out, size_t n) {
   return true;
 }
 
+// The account ticket from Bluetooth set-up is used once: forget it after the server answered the sign-in.
+void claimTicketUsed() {
+  if (prefs.isKey("claim_tk")) prefs.remove("claim_tk");
+}
+
+// Bluetooth while online and not in an account yet ("claim" mode, see ble_setup.h): the app sends the ticket.
+uint32_t bleOffAt = 0;
+void bleClaimPoll() {
+  if (bleOffAt && (int32_t)(millis() - bleOffAt) >= 0) { bleOffAt = 0; bleSetupEnd(); }
+  char cmd[600];
+  if (!bleOn || !bleSetupTake(cmd, sizeof(cmd))) return;
+  String t;
+  if (strstr(cmd, "\"scan\"")) {
+    bleSetupStatus("scanning");
+    bleSetupNetworks(WiFi.scanNetworks());
+    bleSetupStatus("scanned");
+    return;
+  }
+  if (!bleJsonField(cmd, "t", t) || !t.length() || t.length() > 64) { bleSetupStatus("failed", "No account ticket: sign in to the app first."); return; }
+  for (size_t i = 0; i < t.length(); i++) {
+    char ch = t[i];
+    if (!isalnum((unsigned char)ch) && ch != '-' && ch != '_') { bleSetupStatus("failed", "That ticket isn't valid."); return; }
+  }
+  if (!linked) { bleSetupStatus("failed", "I'm not connected to Notch right now. Try again in a moment."); return; }
+  String m = String("{\"type\":\"ticket\",\"ticket\":\"") + t + "\"}";
+  ws->sendTXT(m.c_str());
+  bleSetupStatus("claiming");
+}
+
 // Messages about signing in and set-up. True = handled.
 bool serverSetupMessage(const char* p) {
   char v[80];
   if (strstr(p, "\"type\": \"challenge\"") || strstr(p, "\"type\":\"challenge\"")) {
     if (!jsonStr(p, "nonce", v, sizeof(v))) return true;
-    char text[120], sig[160], msg[420];
+    char text[120], sig[160], msg[560];
     snprintf(text, sizeof(text), "%s:%s", v, robotSerial);
     if (!identitySign(text, sig, sizeof(sig))) { Serial.println("[id] couldn't sign"); return true; }
-    snprintf(msg, sizeof(msg), "{\"type\":\"auth\",\"serial\":\"%s\",\"pubkey\":\"%s\",\"sig\":\"%s\",\"fw\":\"%s\"}",
-             robotSerial, robotPubB64, sig, FW_VERSION);
+    String ticket = prefs.isKey("claim_tk") ? prefs.getString("claim_tk", "") : String();   // from Bluetooth set-up
+    snprintf(msg, sizeof(msg), "{\"type\":\"auth\",\"serial\":\"%s\",\"pubkey\":\"%s\",\"sig\":\"%s\",\"fw\":\"%s\",\"ticket\":\"%s\"}",
+             robotSerial, robotPubB64, sig, FW_VERSION, ticket.c_str());
     ws->sendTXT(msg);
+    if (ticket.length()) Serial.println("[setup] handing the server the account ticket from Bluetooth set-up");
     return true;
   }
   if (strstr(p, "\"type\": \"rtt\"") || strstr(p, "\"type\":\"rtt\"")) {     // latency check: send it straight back
@@ -493,6 +526,8 @@ bool serverSetupMessage(const char* p) {
     return true;
   }
   if (strstr(p, "\"type\": \"claim\"") || strstr(p, "\"type\":\"claim\"")) {
+    claimTicketUsed();
+    bleSetupBegin(robotSerial, "claim", WiFi.SSID().c_str());    // Notch Desktop can add it without the code
     if (jsonStr(p, "code", v, sizeof(v)) && strlen(v) == 6) {
       char shown[10];
       snprintf(shown, sizeof(shown), "%.3s %.3s", v, v + 3);
@@ -502,13 +537,17 @@ bool serverSetupMessage(const char* p) {
     return true;
   }
   if (strstr(p, "\"type\": \"setup\"") || strstr(p, "\"type\":\"setup\"")) {
+    claimTicketUsed();
     jsonStr(p, "state", v, sizeof(v));
+    if (!strcmp(v, "pending")) bleSetupBegin(robotSerial, "claim", WiFi.SSID().c_str());
     if (!strcmp(v, "pending")) { eyesText("Not activated yet", robotSerial, "waiting for Notch"); Serial.println("[setup] this robot isn't activated on the server yet"); }
     else if (!strcmp(v, "blocked")) { eyesText("This Notch is", "blocked", robotSerial); Serial.println("[setup] blocked by the server"); }
     else if (!strcmp(v, "no_brain")) { eyesText("Added to your account", "Almost", "Notch isn't ready yet"); }
     return true;
   }
   if (strstr(p, "\"type\": \"ready\"") || strstr(p, "\"type\":\"ready\"")) {
+    claimTicketUsed();
+    if (bleOn) { bleSetupStatus("claimed"); bleOffAt = millis() + 1500; }   // tell the app, then free the memory
     eyesTextOff();
     eyesMood(MOOD_HAPPY, 2500);
     connected = true;
@@ -574,6 +613,7 @@ void setup() {
 
 void loop() {
   wifiKeep();                       // reconnects by itself, with pauses, if Wi-Fi drops
+  bleClaimPoll();                   // Bluetooth set-up while not in an account yet (see ble_setup.h)
   ledState = !connected ? LED_OFFLINE : speaking ? LED_SPEAK : recording ? LED_LISTEN : LED_IDLE;
   ws->loop();
   if (connected && (int32_t)(millis() - statusDue) >= 0) { sendStatus(); statusDue = millis() + 30000; }

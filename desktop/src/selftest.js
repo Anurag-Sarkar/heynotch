@@ -430,6 +430,65 @@ module.exports.run = async ({ app, win, settings, conn, runTool, state, pill, dr
     report.push({ pass: !(await js("!!document.getElementById('hpCode')")), name: 'the connect card is gone once paired', args: '', output: '' });
   }
 
+  // Bluetooth set-up screens with a pretend robot in the page (no radio needed). NOTCH_BLETEST_ROBOT = a command that
+  // signs a robot in with the ticket the app handed over (appended as the last argument), e.g. a fake robot script.
+  if (process.env.NOTCH_BLETEST) {
+    const js = (code) => win.webContents.executeJavaScript(code);
+    const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+    const check = (name, pass, output = '') => report.push({ pass: !!pass, name: `ble: ${name}`, args: '', output: String(output).slice(0, 300) });
+    const shot = async (name) => {
+      if (!process.env.NOTCH_SNAPSHOT) return;
+      await pause(400); win.webContents.invalidate(); await pause(150);
+      fs.writeFileSync(process.env.NOTCH_SNAPSHOT.replace(/\.png$/, `-ble-${name}.png`), (await win.webContents.capturePage()).toPNG());
+    };
+    win.setSize(1000, 680); win.webContents.setBackgroundThrottling(false); win.showInactive();
+    await js(`(() => {
+      const dv = (o) => new DataView(new TextEncoder().encode(JSON.stringify(o)).buffer);
+      const st = { status: { state: 'ready', why: '' }, fns: [] };
+      const notify = (s) => { st.status = s; st.fns.forEach((f) => f({ target: { value: dv(s) } })); };
+      const ch = {
+        [BLE.info]: { readValue: async () => dv({ serial: 'NTCH-B1E001', fw: '2.1.0', mode: 'wifi', wifi: '' }) },
+        [BLE.nets]: { readValue: async () => dv([{ s: 'Home WiFi', r: -48, l: 1 }, { s: 'Cafe', r: -66, l: 0 }, { s: 'Neighbour', r: -81, l: 1 }]) },
+        [BLE.status]: { readValue: async () => dv(st.status), startNotifications: async () => {}, addEventListener: (_e, f) => st.fns.push(f) },
+        [BLE.control]: { writeValueWithResponse: async (buf) => {
+          const c = JSON.parse(new TextDecoder().decode(buf)); window.__bleCmds = (window.__bleCmds || []).concat([c]);
+          if (c.cmd === 'scan') { notify({ state: 'scanning' }); setTimeout(() => notify({ state: 'scanned' }), 300); }
+          else if (c.cmd === 'join') { notify({ state: 'joining', why: c.s }); setTimeout(() => notify(c.p === 'right-password' ? { state: 'joined', why: c.s } : { state: 'failed', why: 'Wrong password?' }), 600); }
+        } },
+      };
+      const device = { id: 'fake', name: 'Notch-B1E001', gatt: { connect: async () => ({ getPrimaryService: async () => ({ getCharacteristic: async (u) => ch[u] }) }), disconnect() {} } };
+      Object.defineProperty(navigator, 'bluetooth', { configurable: true, value: { requestDevice: async () => device } });
+    })()`);
+    await js("document.querySelector('[data-view=home]').click()");
+    await pause(800);
+    await js('bleLook(false)');
+    await pause(1200);
+    check('a new Notch nearby shows a card on Home', await js("!!document.getElementById('bleGo')"));
+    await shot('card');
+    await js("document.getElementById('bleGo').click()");
+    await pause(2500);
+    const rows = await js("document.querySelectorAll('#modalCard .wrow').length");
+    check('its Wi-Fi list (3 networks + Other)', rows === 4, rows);
+    await shot('wifi');
+    await js("document.querySelector('#modalCard .wrow').click(); document.getElementById('wPass').value = 'wrong'; document.getElementById('wGo').click()");
+    await pause(2500);
+    check('a wrong password says so and keeps the list', await js("(document.querySelector('#modalCard .werr') || {}).textContent || ''") === 'Wrong password?');
+    await shot('wrong');
+    await js("document.getElementById('wPass').value = 'right-password'; document.getElementById('wGo').click()");
+    for (let i = 0; i < 20 && !(await js("(window.__bleCmds || []).some((c) => c.cmd === 'join' && c.p === 'right-password')")); i++) await pause(300);
+    const join = await js("(window.__bleCmds || []).filter((c) => c.cmd === 'join').pop()");
+    check('sent the Wi-Fi + a ticket for the account', join && join.s === 'Home WiFi' && /^[A-Za-z0-9_-]{20,64}$/.test(join.t || ''), JSON.stringify({ s: join && join.s, t: join && join.t ? `${join.t.length} chars` : '' }));
+    if (process.env.NOTCH_BLETEST_ROBOT && join && join.t) {
+      const parts = process.env.NOTCH_BLETEST_ROBOT.split(' ').filter(Boolean);
+      require('child_process').spawn(parts[0], [...parts.slice(1), join.t], { stdio: 'ignore' });
+    }
+    let ready = false;
+    for (let i = 0; i < 40 && !ready; i++) { await pause(500); ready = await js("/Notch is ready/.test(document.getElementById('modalCard').textContent)"); }
+    check('the robot signed in with the ticket and the app says ready', ready, await js("document.getElementById('modalCard').textContent.trim().slice(0, 160)"));
+    await shot('ready');
+    await js("document.querySelector('#modalCard [data-x]') && document.querySelector('#modalCard [data-x]').click()");
+  }
+
   if (process.env.NOTCH_SNAPSHOT) {
     win.setSize(1000, 680);
     win.webContents.setBackgroundThrottling(false);      // a window behind others still paints (no stale pictures)

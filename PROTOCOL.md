@@ -200,3 +200,40 @@ The server keeps the last few hundred incoming messages (`data/whatsapp_recent.j
 automations, the morning brief and name lookups. The computer reporting `connected` holds WhatsApp: alert replies
 go through its `whatsapp_send_message`. Once a computer has linked, `data/whatsapp_device.json` remembers it and
 the server no longer starts a bridge or the WhatsApp app of its own. Only one computer should hold WhatsApp.
+
+## 5. Setting up a new robot over Bluetooth (added 2026-12-13)
+
+No Wi-Fi to join and no code to type: Notch Desktop (and later the phone app) finds the robot over Bluetooth LE,
+gives it the Wi-Fi and a one-time ticket for the signed-in account. Firmware: `firmware/notch_voice/ble_setup.h`.
+Server: `accounts.py` (tickets). Desktop: `renderer/app.js` (Bluetooth set-up section) + `main.js` (`bleScan`).
+
+When the robot advertises `Notch-XXXXXX` with the service below:
+- `wifi` mode: it has no Wi-Fi yet (the "Notch-XXXXXX" Wi-Fi set-up page works at the same time, for phones);
+- `claim` mode: it's online but not in an account yet (its screen shows a 6-digit code). Bluetooth stops once it's ready.
+
+GATT, all values UTF-8 JSON:
+
+| characteristic | UUID | | |
+|---|---|---|---|
+| service | `e4a1f3c0-6b7d-4f1e-9a2b-4e6f74630001` | | advertised |
+| info | `...0002` | read | `{"serial":"NTCH-ABC123","fw":"2.1.0","mode":"wifi"\|"claim","wifi":"<joined ssid>"}` |
+| control | `...0003` | write | `{"cmd":"scan"}`, `{"cmd":"join","s":ssid,"p":password,"t":ticket}`, `{"cmd":"claim","t":ticket}` |
+| status | `...0004` | read, notify | `{"state":"ready\|scanning\|scanned\|joining\|joined\|failed\|claiming\|claimed","why":"..."}` |
+| networks | `...0005` | read | `[{"s":ssid,"r":rssi,"l":1 if locked}]`, strongest first, at most ~500 bytes |
+
+The app's side:
+1. Get a ticket: ws `{"type":"robot_ticket"}` → `{"type":"robot_ticket","ticket":"<32 chars>","expires_in":900}` (for
+   the paired device's account), or `POST /api/account/robot-ticket` with the account session. Works once, 15 minutes.
+2. `wifi` mode: write `scan`, wait for `scanned`, read `networks`, ask for the password, write `join` with the ticket.
+   `failed` + `why` ("Wrong password?", "Can't find it. Notch needs a 2.4 GHz Wi-Fi."): ask again. `joined`: the
+   robot saves it all and restarts.
+   `claim` mode: write `claim` with the ticket; `claimed` when the server has added it.
+3. Wait for it: ws `{"type":"robots"}` → `{"type":"robots","robots":[{"serial","online","claimed",...}]}`.
+
+The robot's side: the ticket travels in its first sign-in (`auth` gets `"ticket"`), or, already online, as
+`{"type":"ticket","ticket":...}` while it waits. The server (`accounts.use_ticket`) adds it to the ticket's account
+if that's the owner (a never-sold robot is marked sold to the owner) or the robot was sold to that account's email;
+otherwise it keeps the code flow. Being within Bluetooth range is the proof the robot is in your hands.
+
+Not yet: the iPhone app needs a real build for Bluetooth (Expo Go and Safari have none), so phones still use the
+"Notch-XXXXXX" Wi-Fi page or the screen code. The Wi-Fi password crosses Bluetooth unencrypted (like most set-up flows).

@@ -39,6 +39,8 @@ contextBridge.exposeInMainWorld('notch', {
   dropAction: call('drop:action'),
   pathFor: (file) => { try { return webUtils.getPathForFile(file); } catch { return ''; } },
   server: call('server'),
+  bleScan: call('ble:scan'),
+  bleFound: call('ble:found'),
   whatsapp: call('whatsapp:status'),
   whatsappEnable: call('whatsapp:enable'),
   whatsappLogout: call('whatsapp:logout'),

@@ -474,7 +474,8 @@ const RENDER = {
     ])}`;
   },
   pairing: () => (connected() ? `<h1>Phone &amp; pairing</h1><p class="lead">Add your phone or another computer, or see what's connected to Notch.</p>
-    ${group('', [row('Add a device', 'Shows a code for a new phone or computer. Your robot can also give you one: "Hey Notch, pair a new device".', '<button class="btn primary" id="sPair">Add a device</button>')])}
+    ${group('', [row('Add a device', 'Shows a code for a new phone or computer. Your robot can also give you one: "Hey Notch, pair a new device".', '<button class="btn primary" id="sPair">Add a device</button>'),
+      row('Set up a new Notch', 'Finds a robot nearby over Bluetooth, gives it your Wi-Fi and adds it to your account. No code.', '<button class="btn" id="sBle">Set up</button>')])}
     <div class="group-title">Paired devices</div><div class="group" id="sDevices"><div class="row"><div class="grow sub">Loading…</div></div></div>
     ${connectGroup()}` : `<h1>Phone &amp; pairing</h1><p class="lead">Connect this computer to Notch with a pairing code. Then you can add your phone and other computers here.</p>
     ${connectGroup()}`),
@@ -606,6 +607,7 @@ function bindSettings() {
   $$('[data-perm]', root).forEach((b) => { b.onclick = async () => { S = await notch.openPermission(b.dataset.perm); }; });
   const on = (id, fn) => { const el = $(`#${id}`, root); if (el) el.onclick = fn; };
   on('sPair', openPairing);
+  on('sBle', () => bleLook(true));
   on('sReconnect', async () => { S = await notch.reconnect(); renderStatus(); });
   on('sChange', () => { showConnect = true; renderSettings(); });
   on('sChangeDone', () => { showConnect = false; renderSettings(); });
@@ -1147,6 +1149,193 @@ function routinesHtml() {
 }
 
 let homeBusy = false;
+// ---------------- Bluetooth set-up of a new Notch (firmware ble_setup.h, PROTOCOL.md section 5) ----------------
+// When the app opens (and when it comes to the front, while no robot is online) it looks for a Notch that needs setting
+// up. Found: a card on Home. Setting it up: the robot's Wi-Fi list, your password, and a one-time ticket for your
+// account; the robot joins, restarts, signs in with the ticket and lands in your account. Nothing to type but the
+// Wi-Fi password. A Notch already on Wi-Fi but not in an account ("claim" mode) just gets the ticket.
+const BLE = {
+  svc: 'e4a1f3c0-6b7d-4f1e-9a2b-4e6f74630001', info: 'e4a1f3c0-6b7d-4f1e-9a2b-4e6f74630002',
+  control: 'e4a1f3c0-6b7d-4f1e-9a2b-4e6f74630003', status: 'e4a1f3c0-6b7d-4f1e-9a2b-4e6f74630004',
+  nets: 'e4a1f3c0-6b7d-4f1e-9a2b-4e6f74630005',
+};
+const ble = { device: null, found: null, scanning: false, lastScan: 0, hidden: false, ch: null, onStatus: null, serial: '' };
+const bleEnc = (o) => new TextEncoder().encode(JSON.stringify(o));
+const bleDec = (v) => { try { return JSON.parse(new TextDecoder().decode(v)); } catch { return {}; } };
+
+// main.js runs this with a user gesture and answers the device chooser itself
+window.notchBleRequest = async () => {
+  if (!navigator.bluetooth) return { error: 'This computer has no Bluetooth.' };
+  try {
+    const d = await navigator.bluetooth.requestDevice({ filters: [{ services: [BLE.svc] }] });
+    ble.device = d;
+    return { id: d.id, name: d.name || 'Notch' };
+  } catch (e) {
+    return { error: e && e.name === 'NotFoundError' && /cancel/i.test(e.message || '') ? '' : String((e && e.message) || e) };
+  }
+};
+
+async function bleLook(manual = false) {
+  if (ble.scanning) { if (manual) toast('Already looking for a Notch…'); return; }
+  if (manual) showModal('<h2>Looking for a Notch…</h2><p class="hint">Keep it close to this computer. Its screen says <b>Set me up in Notch app</b>.</p>');
+  ble.scanning = true;
+  const r = await notch.bleScan(manual ? 15000 : 8000);
+  ble.scanning = false;
+  ble.lastScan = Date.now();
+  if (r && r.id) {
+    ble.found = r;
+    ble.hidden = false;
+    drawBleCard();
+    if (manual) bleSetup(); else notch.bleFound(r);
+  } else if (manual) {
+    const why = r && r.error ? `<br><span class="hint">${esc(r.error)}</span>` : '';
+    showModal(`<h2>No Notch nearby</h2><p>Make sure it's on and close to this computer, and its screen says <b>Set me up in Notch app</b>. A Notch that's already set up doesn't show up here.${why}</p>
+      <div class="actions"><button class="btn" data-x>Close</button><button class="btn primary" id="bleAgain">Look again</button></div>`);
+    $('#bleAgain').onclick = () => bleLook(true);
+  }
+}
+
+// on its own: at start and when the window comes to the front, at most every 2 minutes, only while no robot is online
+function bleAuto() {
+  if (S.selftest || !navigator.bluetooth || ble.found || ble.scanning || Date.now() - ble.lastScan < 120000) return;
+  if (connected() && S.status && S.status.deviceOnline) return;
+  bleLook(false);
+}
+
+function drawBleCard() {
+  const el = $('#hble');
+  if (!el) return;
+  if (!ble.found || ble.hidden) { el.innerHTML = ''; return; }
+  el.innerHTML = `<div class="brief pcard"><div class="bhead">A new Notch is nearby</div>
+    <p class="sub"><b>${esc(ble.found.name)}</b> needs setting up. Notch Desktop gives it your Wi-Fi and adds it to your account over Bluetooth: the Wi-Fi password is all you type.</p>
+    <div class="prow"><button class="btn primary" id="bleGo">Set it up</button><button class="btn" id="bleLater">Not now</button></div></div>`;
+  $('#bleGo').onclick = () => bleSetup();
+  $('#bleLater').onclick = () => { ble.hidden = true; drawBleCard(); };
+}
+
+function bleError(msg) {
+  showModal(`<h2>Set-up stopped</h2><p>${esc(msg)}</p><div class="actions"><button class="btn" data-x>Close</button><button class="btn primary" id="bleRetry">Try again</button></div>`);
+  $('#bleRetry').onclick = () => bleSetup();
+}
+
+async function bleConnect() {
+  const gatt = await ble.device.gatt.connect();
+  const svc = await gatt.getPrimaryService(BLE.svc);
+  const [info, control, status, nets] = await Promise.all([BLE.info, BLE.control, BLE.status, BLE.nets].map((u) => svc.getCharacteristic(u)));
+  ble.ch = { info, control, status, nets };
+  try {
+    await status.startNotifications();
+    status.addEventListener('characteristicvaluechanged', (e) => { if (ble.onStatus) ble.onStatus(bleDec(e.target.value)); });
+  } catch { /* bleWaitFor also reads it every 1.5 s */ }
+  return bleDec(await info.readValue());
+}
+
+// the robot's status, once it's one of `states` (from notifications, or by reading it)
+function bleWaitFor(states, ms) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (s) => { if (done) return; done = true; clearInterval(poll); clearTimeout(timer); ble.onStatus = null; resolve(s); };
+    ble.onStatus = (s) => { if (states.includes(s.state)) finish(s); };
+    const poll = setInterval(async () => {
+      try { const s = bleDec(await ble.ch.status.readValue()); if (states.includes(s.state)) finish(s); } catch { /* restarting */ }
+    }, 1500);
+    const timer = setTimeout(() => finish({ state: 'timeout' }), ms);
+  });
+}
+
+async function bleSetup() {
+  if (!ble.device) { bleLook(true); return; }
+  showModal('<h2>Connecting to your Notch…</h2><p class="hint">Over Bluetooth. Keep it close to this computer.</p>');
+  let info;
+  try { info = await bleConnect(); } catch (e) { bleError(`Couldn't reach it over Bluetooth (${(e && e.message) || e}). Is it still showing "Set me up in Notch app"?`); return; }
+  ble.serial = info.serial || '';
+  if (info.mode === 'claim') { bleClaim(info); return; }
+  showModal('<h2>Looking for Wi-Fi…</h2><p class="hint">Your Notch is checking which networks it can see.</p>');
+  await ble.ch.control.writeValueWithResponse(bleEnc({ cmd: 'scan' })).catch(() => {});
+  await bleWaitFor(['scanned', 'failed'], 15000);
+  let nets = [];
+  try { nets = bleDec(await ble.ch.nets.readValue()); } catch { /* none */ }
+  bleWifiForm(Array.isArray(nets) ? nets : [], '');
+}
+
+const LOCK_SVG = '<svg viewBox="0 0 24 24" class="wlock"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>';
+function bleWifiForm(nets, error, picked = '') {
+  const bars = (r) => (r > -60 ? 3 : r > -72 ? 2 : 1);
+  let sel = picked && nets.some((n) => n.s === picked) ? picked : (picked ? 'other' : '');
+  const rows = nets.map((n, i) => `<button class="wrow${n.s === sel ? ' on' : ''}" data-i="${i}"><span class="grow">${esc(n.s)}</span>${n.l ? LOCK_SVG : ''}<span class="wbars b${bars(n.r)}"><i></i><i></i><i></i></span></button>`).join('');
+  showModal(`<h2>Choose your Wi-Fi</h2><p class="hint">Notch joins 2.4 GHz Wi-Fi.</p>
+    ${error ? `<p class="werr">${esc(error)}</p>` : ''}
+    <div class="wlist">${rows}<button class="wrow${sel === 'other' ? ' on' : ''}" data-i="other"><span class="grow">Other network…</span></button></div>
+    <input id="wName" class="winput" placeholder="Wi-Fi name" autocomplete="off" spellcheck="false" value="${sel === 'other' ? esc(picked) : ''}"${sel === 'other' ? '' : ' hidden'}>
+    <input id="wPass" class="winput" type="password" placeholder="Wi-Fi password" autocomplete="off">
+    <div class="actions"><button class="btn" data-x>Cancel</button><button class="btn primary" id="wGo">Connect</button></div>`);
+  $$('.wrow', $('#modalCard')).forEach((b) => {
+    b.onclick = () => {
+      sel = b.dataset.i === 'other' ? 'other' : nets[Number(b.dataset.i)].s;
+      $$('.wrow', $('#modalCard')).forEach((x) => x.classList.toggle('on', x === b));
+      $('#wName').hidden = sel !== 'other';
+      (sel === 'other' ? $('#wName') : $('#wPass')).focus();
+    };
+  });
+  const go = () => {
+    const ssid = sel === 'other' ? $('#wName').value.trim() : sel;
+    if (!ssid) { toast('Choose a Wi-Fi first'); return; }
+    bleJoin(nets, ssid, $('#wPass').value);
+  };
+  $('#wGo').onclick = go;
+  $('#wPass').onkeydown = (e) => { if (e.key === 'Enter') go(); };
+}
+
+async function bleTicket() {
+  if (!connected()) return { ticket: '', why: 'This computer isn\'t connected to your Notch account, so it can\'t add the robot to it.' };
+  const r = await notch.server({ type: 'robot_ticket' });
+  return r && r.ticket ? r : { ticket: '', why: (r && r.error) || 'Couldn\'t get a ticket from your account.' };
+}
+
+async function bleJoin(nets, ssid, pass) {
+  showModal(`<h2>Connecting Notch to ${esc(ssid)}…</h2><p class="hint">This takes up to half a minute.</p>`);
+  const tk = await bleTicket();
+  try {
+    await ble.ch.control.writeValueWithResponse(bleEnc({ cmd: 'join', s: ssid, p: pass, t: tk.ticket || '' }));
+  } catch (e) { bleError(`Couldn't send it over Bluetooth (${(e && e.message) || e}).`); return; }
+  const s = await bleWaitFor(['joined', 'failed'], 45000);
+  if (s.state === 'failed') { bleWifiForm(nets, s.why || 'It couldn\'t join that Wi-Fi.', ssid); return; }
+  if (s.state !== 'joined') { bleError('Notch didn\'t answer. Check its screen, then try again.'); return; }
+  bleDone(tk);
+}
+
+async function bleClaim(info) {
+  showModal(`<h2>Adding ${esc(info.serial || 'your Notch')}…</h2><p class="hint">It's already on Wi-Fi${info.wifi ? ` (${esc(info.wifi)})` : ''}: just adding it to your account.</p>`);
+  const tk = await bleTicket();
+  if (!tk.ticket) { bleError(tk.why); return; }
+  await ble.ch.control.writeValueWithResponse(bleEnc({ cmd: 'claim', t: tk.ticket })).catch(() => {});
+  const s = await bleWaitFor(['claimed', 'failed'], 30000);
+  if (s.state === 'failed') { bleError(s.why || 'It couldn\'t be added.'); return; }
+  bleDone(tk);
+}
+
+async function bleDone(tk) {
+  try { ble.device.gatt.disconnect(); } catch { /* it's restarting anyway */ }
+  ble.found = null;
+  drawBleCard();
+  if (!tk.ticket) {
+    showModal(`<h2>Notch is on your Wi-Fi</h2><p>${esc(tk.why || '')} It's restarting now. To add it to your account, type the code on its screen in the Notch app.</p><div class="actions"><button class="btn primary" data-x>Done</button></div>`);
+    return;
+  }
+  showModal('<h2>Signing in…</h2><p class="hint">Notch is joining your Wi-Fi and adding itself to your account.</p>');
+  const end = Date.now() + 120000;
+  let ok = false;
+  while (!ok && Date.now() < end && !$('#modal').hidden) {
+    const r = await notch.server({ type: 'robots' });
+    ok = !!(r && Array.isArray(r.robots) && r.robots.some((x) => x.serial === ble.serial && x.online));
+    if (!ok) await new Promise((res) => setTimeout(res, 3000));
+  }
+  if ($('#modal').hidden) return;
+  showModal(ok
+    ? `<span class="mark lg"><i></i><i></i></span><h2 style="margin-top:16px">Notch is ready</h2><p>${esc(ble.serial)} is in your account and online. Say "Hey Notch".</p><div class="actions"><button class="btn primary" data-x>Done</button></div>`
+    : '<h2>Almost there</h2><p>Notch joined your Wi-Fi but hasn\'t signed in yet. Give it a minute. If its screen shows a code, type it in the Notch app.</p><div class="actions"><button class="btn primary" data-x>OK</button></div>');
+}
+
 // Home on a computer that was never paired: one card, a code and Connect (what Settings > Phone & pairing has)
 function drawPairCard() {
   const el = $('#hpair');
@@ -1197,7 +1386,7 @@ async function renderHome() {
       <form class="hask" id="hask"><input id="haskIn" placeholder="Ask Notch anything…" autocomplete="off">
         <button type="submit" class="send" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button></form>
       <div class="qas" id="qas"></div>
-      <div id="hpair"></div><div id="hbrief"></div><div id="approvals"></div><div id="halerts"></div><div id="htrack"></div><div id="hnotes"></div><div id="htoday"></div><div id="hroutines"></div>`;
+      <div id="hble"></div><div id="hpair"></div><div id="hbrief"></div><div id="approvals"></div><div id="halerts"></div><div id="htrack"></div><div id="hnotes"></div><div id="htoday"></div><div id="hroutines"></div>`;
     $('#haskIn').value = typed;
     $('#hask').onsubmit = async (e) => {         // asking from Home continues the conversation going on now
       e.preventDefault();
@@ -1210,6 +1399,7 @@ async function renderHome() {
   }
   $('#hgreet').textContent = greeting();
   box.classList.toggle('offline', !connected());   // the controls need Notch: greyed out until it's back
+  drawBleCard();
   drawPairCard();
   renderHomeStatus();
   drawQuick();
@@ -1639,4 +1829,6 @@ function renderAutomations() {
   notch.onTrackingChanged(() => { if (view === 'home') renderHome(); });
   notch.onFilesChanged(() => { if (view === 'files') renderFiles(); if (view === 'home') renderHome(); });
   notch.onNav((n) => { if (n && n.view === 'chats') openCurrentChat(); else if (n && n.view) show(n.view); });
+  setTimeout(bleAuto, 4000);                       // a new Notch nearby that needs setting up?
+  window.addEventListener('focus', () => setTimeout(bleAuto, 500));
 })();
