@@ -41,9 +41,10 @@
 #include "led.h"        // status light on the RGB LED (GPIO 48)
 
 // ---------- your network: in secrets.h (not in git; copy secrets.example.h to secrets.h) ----------
-#include "secrets.h"     // WIFI_SSID, WIFI_PASS, SERVER_IP, SERVER_HOST, ROBOT_TOKEN
-const uint16_t SERVER_PORT = 8765;
+#include "secrets.h"     // SERVER_HOST (your Notch website), optional built-in WIFI_SSID / WIFI_PASS
 #include "cloud_ca.h"    // root certificates for the website (wss://SERVER_HOST)
+#include "identity.h"    // this robot's serial and its own key (signs in with it)
+#include "wifi_setup.h"  // "Notch-XXXXXX" set-up network: Wi-Fi from a phone
 // -------------------------------------------------------------------------------------------------
 
 #define PIN_I2S_SCK  7
@@ -76,11 +77,10 @@ void speakerBegin(uint32_t rate) {
     Serial.println("Speaker I2S init failed - check wiring");
   spkRate = rate;
 }
-// Two connections, made once and never re-pointed (re-pointing one leaks a little memory every time):
-// home = ws://SERVER_IP:8765 on the home network, cloud = wss://SERVER_HOST through Cloudflare when away.
-// `ws` is the one in use; only that one runs. See serverBegin() / serverWatch().
-WebSocketsClient wsHome, wsCloud;
-WebSocketsClient* ws = &wsHome;
+// The connection to Notch: wss://SERVER_HOST/robot (the website, through Cloudflare). See serverSetup().
+WebSocketsClient wsServer;
+WebSocketsClient* ws = &wsServer;
+bool linked = false;     // the connection is open (signing in / waiting to be added); `connected` = Notch is ready
 
 int32_t raw[FRAME];
 int16_t pcm[FRAME];
@@ -124,11 +124,12 @@ float volumeDb = VOLUME_REF_DB;
 // The apps show the firmware version, Wi-Fi strength and uptime (sent every 30 s), and can mute the microphone:
 // muted, Notch doesn't listen for "Hey Notch" at all (privacy) and its eyes look sleepy. Pressing the button
 // turns the microphone back on. The server remembers mute and sends it again in device_config.
-#define FW_VERSION "1.4.0"
+#define FW_VERSION "2.0.0"   // 2.x: signs in with its own key, website only, Wi-Fi set-up from a phone
 bool micMuted = false;
 uint32_t statusDue = 0;
 void setMuted(bool on, bool tell);
 void sendStatus();
+bool serverSetupMessage(const char* p);   // signing in and set-up messages (below)
 
 void setVolumeDb(float db, bool save) {
   volumeDb = db;
@@ -290,9 +291,9 @@ Biquad hp1, hp2;
 void onWsEvent(WStype_t type, uint8_t* payload, size_t length) {
   switch (type) {
     case WStype_CONNECTED:
-      connected = true;
-      statusDue = 0;                      // tell the server our status straight away
-      Serial.println("[ws] connected to server");
+      linked = true;                      // signing in now: Notch is "connected" once the server says ready
+      connected = false;
+      Serial.println("[ws] connected to the server, signing in");
       if (speaking) {             // the connection dropped mid-sentence, so "audio_end" never came
         speaking = false;
         eyesSpeaking(false);
@@ -306,6 +307,7 @@ void onWsEvent(WStype_t type, uint8_t* payload, size_t length) {
       break;
     case WStype_DISCONNECTED:
       connected = false;
+      linked = false;
       if (speaking) {             // cut off mid-sentence: don't stay stuck "speaking" (green blinking, deaf)
         speaking = false;
         eyesSpeaking(false);
@@ -319,6 +321,7 @@ void onWsEvent(WStype_t type, uint8_t* payload, size_t length) {
       if (speaking) { spkOut(payload, length); lastAudioMs = millis(); }
       break;
     case WStype_TEXT:
+      if (serverSetupMessage((const char*)payload)) break;     // signing in, set-up, latency
       // server sends JSON: transcript / reply / notify / samples / stop / audio_start / audio_end / error
       if (strstr((char*)payload, "\"type\":\"audio_start\"")) {
         const char* r = strstr((char*)payload, "\"sample_rate\"");
@@ -434,66 +437,86 @@ void setMuted(bool on, bool tell) {
   statusDue = 0;
 }
 
-// ---------- the server connection: home first, the website when away ----------
-// At home the robot talks straight to the PC (fast, no login). If it can't reach it for HOME_TRY_MS (it's at the
-// office, a friend's...) it switches to wss://SERVER_HOST through Cloudflare, sending ROBOT_TOKEN so the server knows
-// it's really your robot. While on the website it checks every few minutes whether home is reachable again, and
-// moves back. Leave SERVER_HOST or ROBOT_TOKEN empty in secrets.h to stay home-only.
-const uint32_t HOME_TRY_MS  = 15000;     // long enough to ride out a server restart without leaving home
-const uint32_t CLOUD_TRY_MS = 30000;     // TLS takes a few seconds; give it time before trying home again
-const uint32_t HOME_PROBE_MS = 300000;   // on the website: look for home every 5 minutes
-bool onCloud = false;
-uint32_t triedAt = 0, probeAt = 0;
-char cloudAuth[160];
-
-bool cloudOn() { return SERVER_HOST[0] && ROBOT_TOKEN[0]; }
-
-void serverUse(bool cloud) {
-  WebSocketsClient* old = ws;
-  onCloud = cloud;
-  ws = cloud ? &wsCloud : &wsHome;
-  if (old != ws) old->disconnect();        // the other one stops (its loop() isn't called any more)
-  triedAt = millis();
-  probeAt = millis() + HOME_PROBE_MS;
-  if (cloud) Serial.printf("[ws] can't reach home, trying the website: wss://%s/ws\n", SERVER_HOST);
-  else       Serial.printf("[ws] trying home: ws://%s:%u/ws\n", SERVER_IP, SERVER_PORT);
-}
-
+// ---------- the server connection: the website, signed in with this robot's own key ----------
+// 1. wss://SERVER_HOST/robot (certificate checked against cloud_ca.h)
+// 2. the server sends a random challenge; the robot signs it (identity.h) and sends serial + public key + signature
+// 3. not sold yet: the screen says so. Sold but not added to an account yet: the screen shows a 6-digit code to type in
+//    the Notch app. Added: "ready", and it works as usual.
 void serverSetup() {
-  // Keep-alive: ping the server every 15 s. Two pings unanswered (4 s each) = the link died silently (server
-  // restarted, Wi-Fi blip): drop it and reconnect, instead of sitting "connected" to nothing and ignoring
-  // "Hey Notch" for minutes. The server answers pings by itself.
-  wsHome.begin(SERVER_IP, SERVER_PORT, "/ws");
-  wsHome.onEvent(onWsEvent);
-  wsHome.setReconnectInterval(2000);
-  wsHome.enableHeartbeat(15000, 4000, 2);
-  if (cloudOn()) {
-    configTime(0, 0, "time.cloudflare.com", "pool.ntp.org");   // the certificate check needs today's date
-    snprintf(cloudAuth, sizeof cloudAuth, "X-Robot-Token: %s", ROBOT_TOKEN);
-    wsCloud.beginSslWithCA(SERVER_HOST, 443, "/ws", CLOUD_CA);
-    wsCloud.setExtraHeaders(cloudAuth);
-    wsCloud.onEvent(onWsEvent);
-    wsCloud.setReconnectInterval(5000);
-    wsCloud.enableHeartbeat(15000, 6000, 2);
-  }
-  serverUse(false);
+  if (!SERVER_HOST[0]) { Serial.println("[ws] SERVER_HOST is empty in secrets.h: nowhere to connect"); return; }
+  configTime(0, 0, "time.cloudflare.com", "pool.ntp.org");   // the certificate check needs today's date
+  wsServer.beginSslWithCA(SERVER_HOST, 443, "/robot", CLOUD_CA);
+  wsServer.onEvent(onWsEvent);
+  wsServer.setReconnectInterval(5000);
+  // Keep-alive: ping every 15 s; two unanswered (6 s each) = the link died silently: drop it and reconnect
+  wsServer.enableHeartbeat(15000, 6000, 2);
+  Serial.printf("[ws] connecting to wss://%s/robot as %s\n", SERVER_HOST, robotSerial);
 }
 
-// in loop(): switch between home and the website when the one in use can't connect
-void serverWatch() {
-  if (!cloudOn()) return;
-  uint32_t now = millis();
-  if (connected) {
-    triedAt = now;
-    // on the website and idle: is home reachable again? (a quick TCP knock, 300 ms at most)
-    if (onCloud && !recording && !speaking && (int32_t)(now - probeAt) >= 0) {
-      probeAt = now + HOME_PROBE_MS;
-      WiFiClient knock;
-      if (knock.connect(SERVER_IP, SERVER_PORT, 300)) { knock.stop(); Serial.println("[ws] home is back"); serverUse(false); }
-    }
-    return;
+// "key": "value" out of a JSON message (value without quotes). False if it's not there.
+bool jsonStr(const char* msg, const char* key, char* out, size_t n) {
+  char pat[32];
+  snprintf(pat, sizeof(pat), "\"%s\"", key);
+  const char* p = strstr(msg, pat);
+  if (!p) return false;
+  p += strlen(pat);
+  while (*p == ' ' || *p == ':') p++;
+  if (*p != '"') return false;
+  p++;
+  size_t i = 0;
+  while (*p && *p != '"' && i + 1 < n) out[i++] = *p++;
+  out[i] = 0;
+  return true;
+}
+
+// Messages about signing in and set-up. True = handled.
+bool serverSetupMessage(const char* p) {
+  char v[80];
+  if (strstr(p, "\"type\": \"challenge\"") || strstr(p, "\"type\":\"challenge\"")) {
+    if (!jsonStr(p, "nonce", v, sizeof(v))) return true;
+    char text[120], sig[160], msg[420];
+    snprintf(text, sizeof(text), "%s:%s", v, robotSerial);
+    if (!identitySign(text, sig, sizeof(sig))) { Serial.println("[id] couldn't sign"); return true; }
+    snprintf(msg, sizeof(msg), "{\"type\":\"auth\",\"serial\":\"%s\",\"pubkey\":\"%s\",\"sig\":\"%s\",\"fw\":\"%s\"}",
+             robotSerial, robotPubB64, sig, FW_VERSION);
+    ws->sendTXT(msg);
+    return true;
   }
-  if (now - triedAt > (onCloud ? CLOUD_TRY_MS : HOME_TRY_MS)) serverUse(!onCloud);
+  if (strstr(p, "\"type\": \"rtt\"") || strstr(p, "\"type\":\"rtt\"")) {     // latency check: send it straight back
+    const char* t = strstr(p, "\"t\"");
+    float tv;
+    if (t && jsonNum(p, "t", tv)) {
+      char m[64];
+      snprintf(m, sizeof(m), "{\"type\":\"rtt\",\"t\":%.1f}", tv);
+      ws->sendTXT(m);
+    }
+    return true;
+  }
+  if (strstr(p, "\"type\": \"claim\"") || strstr(p, "\"type\":\"claim\"")) {
+    if (jsonStr(p, "code", v, sizeof(v)) && strlen(v) == 6) {
+      char shown[10];
+      snprintf(shown, sizeof(shown), "%.3s %.3s", v, v + 3);
+      eyesText("Add me in the app", shown, robotSerial);
+      Serial.printf("[setup] in the Notch app: Settings > Add your Notch > code %s\n", v);
+    }
+    return true;
+  }
+  if (strstr(p, "\"type\": \"setup\"") || strstr(p, "\"type\":\"setup\"")) {
+    jsonStr(p, "state", v, sizeof(v));
+    if (!strcmp(v, "pending")) { eyesText("Not activated yet", robotSerial, "waiting for Notch"); Serial.println("[setup] this robot isn't activated on the server yet"); }
+    else if (!strcmp(v, "blocked")) { eyesText("This Notch is", "blocked", robotSerial); Serial.println("[setup] blocked by the server"); }
+    else if (!strcmp(v, "no_brain")) { eyesText("Added to your account", "Almost", "Notch isn't ready yet"); }
+    return true;
+  }
+  if (strstr(p, "\"type\": \"ready\"") || strstr(p, "\"type\":\"ready\"")) {
+    eyesTextOff();
+    eyesMood(MOOD_HAPPY, 2500);
+    connected = true;
+    statusDue = 0;                      // tell the server our status straight away
+    Serial.println("[ws] signed in: ready");
+    return true;
+  }
+  return false;
 }
 
 void setup() {
@@ -529,8 +552,17 @@ void setup() {
   wakeBegin();
 
   // Wi-Fi: calm retries with pauses (see wifi_keep.h), wait here for the first connection
+  identityBegin();                  // serial + this robot's own key (made once, on the first start)
+  if (!wifiChooseNetwork()) wifiSetupPortal(robotSerial);   // no Wi-Fi known: set it up from a phone
   wifiBegin();
-  while (!wifiKeep()) delay(50);
+  uint32_t wifiStart = millis();
+  while (!wifiKeep()) {
+    delay(50);
+    if (millis() - wifiStart > 60000) {   // a minute and still no Wi-Fi: moved house? new router? set it up again
+      Serial.println("[wifi] can't join the saved Wi-Fi: opening the set-up network");
+      wifiSetupPortal(robotSerial);
+    }
+  }
 
   // Server
   serverSetup();
@@ -543,7 +575,6 @@ void setup() {
 void loop() {
   wifiKeep();                       // reconnects by itself, with pauses, if Wi-Fi drops
   ledState = !connected ? LED_OFFLINE : speaking ? LED_SPEAK : recording ? LED_LISTEN : LED_IDLE;
-  serverWatch();                    // home first, the website when away
   ws->loop();
   if (connected && (int32_t)(millis() - statusDue) >= 0) { sendStatus(); statusDue = millis() + 30000; }
 
@@ -552,6 +583,7 @@ void loop() {
     char c = tolower(Serial.read());
     if (c == 'e') { static bool demo = false; demo = !demo; eyesDemo(demo);
                     Serial.println(demo ? "Eyes demo ON (cycles every mood)" : "Eyes demo OFF"); continue; }
+    if (c == 'r') { Serial.println("Forgetting the Wi-Fi: opening the set-up network"); wifiForget(); wifiSetupPortal(robotSerial); }
     if (c == 'k') { wakeOn = !wakeOn; Serial.println(wakeOn ? "Wake word ON" : "Wake word OFF"); continue; }
     if (c == 'u') { setMuted(!micMuted, true); continue; }
     if (c == '+' || c == '=' || c == '-') {       // volume: the server changes it (and says a few words at it)

@@ -56,7 +56,7 @@ CODE_LEN = 6
 WRONG_CODES_MAX = 20         # wrong codes from anyone within CODE_TTL: then every open code is cancelled
 
 _clients: dict = {}          # key -> Client (key = device id when paired, else the device prefix)
-_codes: dict = {}            # pairing code -> expiry time
+_codes: dict = {}            # pairing code -> {"exp": expiry time, "account": whose code (None = the owner's)}
 _tries: dict = {}            # ip -> recent failed pairing attempts
 _wrong: list = []            # every recent failed pairing attempt (guessing from many addresses at once)
 
@@ -99,14 +99,14 @@ def _touch(device_id: str):
     _save_devices(devs)
 
 
-def new_code() -> dict:
+def new_code(account=None) -> dict:
     now = time.time()
-    for c in [c for c, exp in _codes.items() if exp < now]:
+    for c in [c for c, v in _codes.items() if v["exp"] < now]:
         _codes.pop(c)
     code = "".join(secrets.choice(CODE_CHARS) for _ in range(CODE_LEN))
     while code in _codes:
         code = "".join(secrets.choice(CODE_CHARS) for _ in range(CODE_LEN))
-    _codes[code] = now + CODE_TTL
+    _codes[code] = {"exp": now + CODE_TTL, "account": account}
     urls = server_urls()
     link = f"notch://pair?c={code}&u=" + "|".join(quote(u, safe="") for u in urls)
     activity.log("session", f"pairing code made (valid {CODE_TTL // 60} min)")
@@ -131,9 +131,34 @@ def server_urls() -> list:
 
 
 def device_list() -> list:
+    import accounts
     online = {c.device_id for c in _clients.values() if c.device_id}
     return [{"id": d["id"], "name": d["name"], "kind": d.get("kind", "phone"), "created": d.get("created"),
-             "last_seen": d.get("last_seen"), "online": d["id"] in online} for d in _devices()]
+             "last_seen": d.get("last_seen"), "online": d["id"] in online, "account": accounts.device_account(d)}
+            for d in _devices()]
+
+
+def add_device(name: str, kind: str, account) -> tuple:
+    """A new paired device (a phone signing in, a computer with a code): (its token, the device)."""
+    token = secrets.token_urlsafe(32)
+    now = time.time()
+    dev = {"id": "d_" + secrets.token_hex(5), "name": str(name or "").strip()[:60] or "Device",
+           "kind": kind if kind in ("phone", "desktop") else "phone",
+           "token_hash": _hash(token), "created": now, "last_seen": now, "account": account}
+    _save_devices(_devices() + [dev])
+    activity.log("session", f"paired a new {dev['kind']}: {dev['name']}")
+    return token, dev
+
+
+def adopt_devices(account_id: str) -> int:
+    """The first (owner) account takes over the devices paired before accounts existed."""
+    devs = _devices()
+    n = 0
+    for d in devs:
+        if not d.get("account"):
+            d["account"], n = account_id, n + 1
+    _save_devices(devs)
+    return n
 
 
 async def revoke(device_id: str) -> bool:
@@ -160,6 +185,7 @@ class PairBody(BaseModel):
 
 @router.post("/api/pair")
 async def pair(body: PairBody, request: Request):
+    import accounts
     import web_admin
     ip = web_admin._who(request)                    # through the tunnel everyone is 127.0.0.1: use the real address
     now = time.time()
@@ -167,8 +193,8 @@ async def pair(body: PairBody, request: Request):
     if len(recent) >= 10:
         raise HTTPException(429, "Too many tries. Wait a few minutes.")
     code = re.sub(r"[^A-Z0-9]", "", body.code.upper())
-    exp = _codes.pop(code, None)
-    if not exp or exp < now:
+    entry = _codes.pop(code, None)
+    if not entry or entry["exp"] < now:
         _tries[ip] = recent + [now]
         if len(_tries) > 1000:
             _tries.clear()
@@ -179,15 +205,10 @@ async def pair(body: PairBody, request: Request):
             _wrong.clear()                               # the next code starts with a fresh allowance
             raise HTTPException(429, "Too many wrong codes were tried. Ask Notch for a new code.")
         raise HTTPException(404, "That code is wrong or has expired.")
-    token = secrets.token_urlsafe(32)
-    dev = {"id": "d_" + secrets.token_hex(5), "name": body.name.strip()[:60] or "Device",
-           "kind": body.kind if body.kind in ("phone", "desktop") else "phone",
-           "token_hash": _hash(token), "created": now, "last_seen": now}
-    _save_devices(_devices() + [dev])
-    activity.log("session", f"paired a new {dev['kind']}: {dev['name']}")
+    token, dev = add_device(body.name, body.kind, entry["account"] or accounts.owner_id())
     _broadcast({"type": "devices", "devices": device_list(), "added": dev["id"]})   # lists refresh; a shown code is used up
     return {"token": token, "device_id": dev["id"], "server": "Notch", "user": config.USER_NAME,
-            "url": str(request.base_url).rstrip("/")}
+            "url": accounts.public_url(request)}
 
 
 # Notch reads a code out loud: the way to pair the very first phone or computer (owning the robot is the proof)
@@ -481,7 +502,9 @@ def _auth(ws: WebSocket, token: str):
     if token:
         dev = _device_for(token)
         if dev:
-            return dev, ""
+            import accounts
+            why = accounts.device_allowed(dev)
+            return (None, why) if why else (dev, "")
         if config.DESKTOP_TOKEN and hmac.compare_digest(str(token), config.DESKTOP_TOKEN):
             return None, ""
         return None, "This device isn't paired with Notch anymore. Pair it again."

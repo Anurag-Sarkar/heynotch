@@ -8,6 +8,7 @@ import { RobotSheet } from '../components/RobotSheet';
 import { Row, Section, Segmented } from '../components/Group';
 import { Icon } from '../components/Icon';
 import { VolumeRow } from '../components/VolumeRow';
+import { AccountSection } from '../components/AccountSection';
 import { APP_VERSION, type AlertPrefs, type PairedDevice, connection, toMs } from '../connection';
 import { setAlertPrefs } from '../controls';
 import { AutomationsScreen } from './AutomationsScreen';
@@ -150,6 +151,8 @@ export function SettingsScreen({ active, onUnpair }: { active: boolean; onUnpair
               Settings
             </Text>
           </View>
+
+          <AccountSection active={active} />
 
           <Section label="Connection">
             <Row label="Server" value={s.url.replace(/^https?:\/\//, '')} />

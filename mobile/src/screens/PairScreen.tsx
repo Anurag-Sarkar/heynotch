@@ -14,6 +14,7 @@ type Props = {
   link: PairLink | null;        // a notch://pair link the app was opened with
   onLinkUsed: () => void;
   notice?: string;              // e.g. "This phone was unpaired."
+  onSignIn?: () => void;        // back to signing in with an account
 };
 
 const TEST_SERVER = 'http://localhost:8799';
@@ -79,7 +80,7 @@ function Field({
   );
 }
 
-export function PairScreen({ onPaired, link, onLinkUsed, notice }: Props) {
+export function PairScreen({ onPaired, link, onLinkUsed, notice, onSignIn }: Props) {
   const { c } = useTheme();
   const insets = useSafeAreaInsets();
   // the web app has no camera scanning: straight to the code. When a Notch server serves the page (/app),
@@ -243,6 +244,11 @@ export function PairScreen({ onPaired, link, onLinkUsed, notice }: Props) {
               />
             </>
           )}
+          {onSignIn ? (
+            <View style={{ alignItems: 'center', marginTop: 8 }}>
+              <TextButton label="Sign in with your account instead" color={c.ink2} onPress={onSignIn} />
+            </View>
+          ) : null}
         </View>
       </ScrollView>
 

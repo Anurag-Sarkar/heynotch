@@ -12,6 +12,8 @@ export type Pairing = {
   user: string;
   server: string;
   name: string;         // what this phone is called in Notch
+  session?: string;     // signed in with an account (account.ts): for the account pages
+  email?: string;
 };
 
 export type PairLink = { code: string; urls: string[] };

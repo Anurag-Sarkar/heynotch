@@ -18,6 +18,8 @@ import { resetTalk } from './src/store/talk';
 import { ThemeContext, dark, light } from './src/theme';
 import { MainScreen } from './src/screens/MainScreen';
 import { PairScreen } from './src/screens/PairScreen';
+import { SignInScreen } from './src/screens/SignInScreen';
+import { signOut } from './src/account';
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
 
@@ -26,6 +28,7 @@ export default function App() {
   const [pairing, setPairing] = useState<Pairing | null>(null);
   const [notice, setNotice] = useState('');
   const [link, setLink] = useState<PairLink | null>(null);
+  const [pairInstead, setPairInstead] = useState(false); // the old way: a code from Notch Desktop
   const prefs = useSettings();
   const system = useColorScheme();
   const unpairing = useRef(false); // our own "Unpair": the server's goodbye (4401) isn't news
@@ -122,6 +125,8 @@ export default function App() {
 
   const onUnpair = useCallback(async () => {
     unpairing.current = true;
+    const saved = await loadPairing();
+    if (saved?.session) await signOut(saved);   // signed in with an account: end that sign-in too
     const id = connection.snapshot.deviceId;
     if (id) connection.revoke(id); // best effort: also forget the token on the server
     stopSpeaking();
@@ -144,8 +149,16 @@ export default function App() {
         <View style={{ flex: 1, backgroundColor: theme.c.bg }}>
           {!ready ? null : pairing ? (
             <MainScreen onUnpair={onUnpair} />
+          ) : pairInstead || link ? (
+            <PairScreen
+              onPaired={onPaired}
+              link={link}
+              onLinkUsed={onLinkUsed}
+              notice={notice}
+              onSignIn={() => setPairInstead(false)}
+            />
           ) : (
-            <PairScreen onPaired={onPaired} link={link} onLinkUsed={onLinkUsed} notice={notice} />
+            <SignInScreen onSignedIn={onPaired} onPairInstead={() => setPairInstead(true)} notice={notice} />
           )}
         </View>
       </ThemeContext.Provider>

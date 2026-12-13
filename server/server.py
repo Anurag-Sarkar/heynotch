@@ -53,6 +53,7 @@ import tts
 import mcp_client
 import web_admin
 import desktop_bridge
+import accounts
 import brief
 import alerts
 import watches
@@ -68,6 +69,7 @@ app.include_router(panel.router)       # control website: http://localhost:8765/
 app.include_router(lab.router)         # audio lab on the website
 app.include_router(wakelog.router)
 app.include_router(voiceid.router)    # Voice ID tab: enrol your voice     # wake-word test page
+app.include_router(accounts.router)        # accounts, robots that sign in with their own key, /robots
 app.include_router(desktop_bridge.router)   # phone app + Notch Desktop: /client, pairing, /devices
 
 
@@ -590,20 +592,35 @@ async def finish_meeting(path: str):
 
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
-    # On the home network the robot connects straight here, no login. Through the website (the Cloudflare tunnel) it
-    # must send the secret ROBOT_TOKEN from .env (firmware secrets.h): otherwise anyone online could talk to Notch as
-    # you. No ROBOT_TOKEN set = the robot only works at home.
+    # The old way in: older firmware, straight over the home network, no login. Never through the website (the
+    # Cloudflare tunnel): robots there use /robot and sign in with their own key.
     if any(h in ws.headers for h in ("x-forwarded-for", "x-real-ip", "forwarded", "cf-connecting-ip", "cf-ray")):
-        want = os.getenv("ROBOT_TOKEN", "").strip()
-        got = ws.headers.get("x-robot-token", "").strip()
-        if not want or not hmac.compare_digest(got.encode(), want.encode()):
-            activity.log("warn", "robot connection from the internet refused (" +
-                         ("ROBOT_TOKEN isn't set, so the robot only works at home" if not want else "wrong or missing robot token") + ")")
-            await ws.close(code=4403)
-            return
-        activity.log("session", "robot connected through the website (away from home)")
+        activity.log("warn", "old-style robot connection from the internet refused (update the firmware: it uses /robot)")
+        await ws.close(code=4403)
+        return
     await ws.accept()
-    print("device connected")
+    await robot_session(ws)
+
+
+@app.websocket("/robot")
+async def robot_endpoint(ws: WebSocket):
+    # Robots with the account firmware: each signs a challenge with its own key, and only a sold + claimed robot of
+    # the owner's account gets through to Notch (accounts.robot_login).
+    await ws.accept()
+    serial = await accounts.robot_login(ws)
+    if not serial:
+        return
+    activity.log("session", f"robot {serial} connected")
+    pinger = asyncio.create_task(accounts.rtt_pinger(ws, serial))
+    try:
+        await robot_session(ws, serial)
+    finally:
+        pinger.cancel()
+        accounts.robot_gone(serial, ws)
+
+
+async def robot_session(ws: WebSocket, serial: str = ""):
+    print("device connected" + (f": {serial}" if serial else ""))
     robot.connected(True)
     wakelog.device_ws, wakelog.streaming = ws, False
     await ws.send_json(config.device_config())        # wake-word settings from the website
@@ -769,7 +786,9 @@ async def ws_endpoint(ws: WebSocket):
 
             event = json.loads(msg["text"])
             kind = event.get("type")
-            if kind == "alarm_stopped":              # the timer chime was stopped on the chip
+            if kind == "rtt":                        # its answer to our round-trip check (latency)
+                accounts.rtt(serial, event)
+            elif kind == "alarm_stopped":            # the timer chime was stopped on the chip
                 global _alarm_stopped_at
                 _alarm_stopped_at = time.time()
                 activity.log("session", "timer alarm stopped")

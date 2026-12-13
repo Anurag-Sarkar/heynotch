@@ -177,6 +177,27 @@ void eyesMoodByName(const char* name, uint32_t ms = 4000) {
 void eyesSpeaking(bool on) { eyeSpeaking = on; eyesPoke(); }
 void eyesDemo(bool on) { eyeDemoOn = on; if (!on) eyesMood(MOOD_NEUTRAL); }
 
+// Text instead of eyes (set-up: the code to add this Notch, the Wi-Fi to join...). eyesTextOff() = eyes again.
+static volatile bool eyeTextOn = false;
+static char eyeTxt[3][28];
+void eyesText(const char* top, const char* big, const char* bottom) {
+  const char* in[3] = {top, big, bottom};
+  for (int i = 0; i < 3; i++) { strncpy(eyeTxt[i], in[i] ? in[i] : "", 27); eyeTxt[i][27] = 0; }
+  eyeTextOn = true;
+}
+void eyesTextOff() { eyeTextOn = false; eyesPoke(); }
+static void eyesDrawText() {
+  gClear();
+  oled.setFont(u8g2_font_6x12_tf);
+  oled.drawStr((128 - oled.getStrWidth(eyeTxt[0])) / 2, 12, eyeTxt[0]);
+  bool digits = strlen(eyeTxt[1]) <= 8;                 // a code: big; a name: medium
+  oled.setFont(digits ? u8g2_font_logisoso20_tf : u8g2_font_9x15B_tf);
+  oled.drawStr((128 - oled.getStrWidth(eyeTxt[1])) / 2, digits ? 42 : 38, eyeTxt[1]);
+  oled.setFont(u8g2_font_6x12_tf);
+  oled.drawStr((128 - oled.getStrWidth(eyeTxt[2])) / 2, 60, eyeTxt[2]);
+  gShow();
+}
+
 // ======================================================================= drawing one eye
 static void drawEye(float cx, float cy, const EyeS& s, bool left, float blink) {
   float w = max(4.0f, s.w.x), h = max(1.5f, s.h.x * blink);
@@ -266,6 +287,7 @@ static void eyeTask(void*) {
 
   for (;;) {
     uint32_t now = millis();
+    if (eyeTextOn) { eyesDrawText(); vTaskDelay(pdMS_TO_TICKS(200)); last = millis(); continue; }
     float dt = constrain((now - last) / 1000.0f, 0.001f, 0.05f);
     last = now;
     float t = now / 1000.0f;

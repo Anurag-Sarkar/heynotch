@@ -331,7 +331,7 @@ function connectGroup() {
     row('This computer\'s name', 'How Notch and your other devices see it.', txt('label')),
   ];
   const form = [
-    `<div class="row stack"><div>Pairing code<div class="sub">Say <b>"Hey Notch, pair a new device"</b> and your robot reads you a 6-digit code. Or, on a phone or computer that's already connected, open Settings › <b>Add a device</b>.</div></div>
+    `<div class="row stack"><div>Pairing code<div class="sub">Say <b>"Hey Notch, pair a new device"</b> and your robot reads you a 6-digit code. Or in the Notch app on your phone: Settings › <b>Add a computer</b>.</div></div>
       <div style="display:flex;gap:8px"><input type="text" id="rCode" placeholder="6-digit code" inputmode="numeric" autocomplete="one-time-code" maxlength="9" style="width:170px;letter-spacing:.12em"><button class="btn primary" id="rGo">Connect</button></div>
       <div class="sub" id="rAddrLine"${showAddr ? ' hidden' : ''}>Server: ${esc(hostOf(pairAt))} · <button class="link" id="rAddrShow">Change</button></div>
       <div id="rAddrBox"${showAddr ? '' : ' hidden'}><input type="text" id="rAddr" class="wide" placeholder="${esc(S.defaultServer || 'https://notch.example.com')}" value="${esc(pairAt)}">
