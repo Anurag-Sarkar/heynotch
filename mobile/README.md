@@ -43,9 +43,11 @@ as an internal tester, and install it with the TestFlight app. Preview builds ca
 
 ## Pair it
 
-1. On the computer running Notch, open **Notch Desktop > Pair your phone**. It shows a QR code.
-2. On the iPhone, open Notch and tap **Scan code** (or just point the iPhone Camera app at the QR; it opens Notch).
-   No camera handy: **Enter code** and type the server address and the six-letter code shown under the QR.
+1. Get a code: say **"Hey Notch, pair a new device"** (the robot reads out 6 digits), or open **Notch Desktop ›
+   Settings › Phone & pairing › Add a device** (a QR code and the digits).
+2. On the iPhone, open Notch and tap **Scan code** (or just point the iPhone Camera app at the QR; it opens Notch),
+   or **Enter code** and type the 6 digits. The server address is filled in (https://notch.heynotch.in); tap Change
+   only for a server of your own.
 3. Allow "Local network" when iOS asks. That's how the phone reaches Notch on your Wi-Fi.
 
 Until the Notch server is on your website, the phone must be on **the same Wi-Fi as the laptop running the

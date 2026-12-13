@@ -16,7 +16,7 @@ app.setName('Notch Desktop');
 if (sys.IS_WIN) app.setAppUserModelId('ai.kokoon.notch.desktop');   // Windows shows notifications only with this
 if (process.env.NOTCH_SELFTEST) app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'notch-desktop-test-')));
 
-const { Settings } = require('./settings');
+const { Settings, DEFAULT_SERVER } = require('./settings');
 const { Connection } = require('./connection');
 const { Pill } = require('./pill');
 const { Meetings } = require('./meetings');
@@ -582,6 +582,7 @@ function state() {
     volume,
     meeting: meetings ? meetings.info() : null,
     meetingsAvailable: !!(meetings && meetings.available()),
+    defaultServer: DEFAULT_SERVER,
   };
 }
 
@@ -600,8 +601,8 @@ async function pairCode() {
 
 // Connect this computer to a Notch server somewhere else (a website) with a code from it
 async function redeem(address, code) {
-  let base = String(address || '').trim().replace(/\/+$/, '');
-  if (!base) return { error: 'Enter the server address.' };
+  let base = String(address || '').trim().replace(/\/+$/, '') || DEFAULT_SERVER;
+  if (!String(code || '').trim()) return { error: 'Enter the code.' };
   if (!/^https?:\/\//i.test(base)) base = (/^(localhost|127\.|192\.168\.|10\.)/.test(base) ? 'http://' : 'https://') + base;
   try {
     const res = await fetch(`${base}/api/pair`, {

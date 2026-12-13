@@ -149,6 +149,7 @@ export type ConnSnapshot = {
   deviceOnline: boolean | null;
   computers: Computer[];
   devices: PairedDevice[] | null;
+  pairCode: { code: string; until: number } | null;   // a code this phone asked for (Settings > Add a device)
   activity: ActivityItem[]; // since launch, newest first
   everConnected: boolean;
   volume: Volume | null;   // the robot's volume, 1-10 (same as the website and the desktop app)
@@ -210,6 +211,7 @@ const blank: ConnSnapshot = {
   volume: null,
   computers: [],
   devices: null,
+  pairCode: null,
   activity: [],
   everConnected: false,
   conversations: null,
@@ -844,7 +846,13 @@ export class Connection {
         if (v) this.patch({ volume: v });
         break;
       }
+      case 'pair_code':
+        if (typeof msg.code === 'string' && msg.code) {
+          this.patch({ pairCode: { code: msg.code, until: Date.now() + Number(msg.expires_in || 600) * 1000 } });
+        }
+        break;
       case 'devices':
+        if (msg.added && this.snapshot.pairCode) this.patch({ pairCode: null });   // a new device just used a code
         if (Array.isArray(msg.devices)) {
           this.patch({
             devices: msg.devices.map((d: any) => ({
@@ -1085,6 +1093,11 @@ export class Connection {
 
   requestDevices() {
     this.send({ type: 'devices' });
+  }
+
+  /** A one-time code for a new phone or computer (reply: `pair_code`, kept in `pairCode`). */
+  requestPairCode() {
+    this.send({ type: 'pair_code' });
   }
 
   /** The grouped chat list (reply: `conversations`). */

@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Mark } from '../components/Mark';
 import { PrimaryButton, SecondaryButton, TextButton } from '../components/Controls';
 import { Scanner } from '../components/Scanner';
-import { type PairLink, type Pairing, cleanCode, isLocalDev, redeem, webDefaultServer } from '../pairing';
+import { DEFAULT_SERVER, type PairLink, type Pairing, cleanCode, hostOf, isLocalDev, redeem, webDefaultServer } from '../pairing';
 import * as haptics from '../native/haptics';
 import { mono, radius, type as t, useTheme } from '../theme';
 
@@ -51,12 +51,12 @@ function Field({
         autoCorrect={false}
         spellCheck={false}
         autoComplete="off"
-        keyboardType={code ? 'default' : 'url'}
+        keyboardType={code ? 'number-pad' : 'url'}
         keyboardAppearance={scheme}
         returnKeyType={code ? 'go' : 'next'}
         onSubmitEditing={onSubmit}
         autoFocus={autoFocus}
-        maxLength={code ? 8 : 200}
+        maxLength={code ? 9 : 200}
         selectionColor={c.accent}
         onFocus={() => setFocus(true)}
         onBlur={() => setFocus(false)}
@@ -87,7 +87,8 @@ export function PairScreen({ onPaired, link, onLinkUsed, notice }: Props) {
   const servedBy = WEB ? webDefaultServer() : '';
   const [manual, setManual] = useState(WEB);
   const [scanning, setScanning] = useState(false);
-  const [server, setServer] = useState(servedBy);
+  const [server, setServer] = useState(servedBy || DEFAULT_SERVER);
+  const [showServer, setShowServer] = useState(false);
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -117,15 +118,9 @@ export function PairScreen({ onPaired, link, onLinkUsed, notice }: Props) {
   const takeLink = useCallback(
     (l: PairLink) => {
       setScanning(false);
-      if (!l.urls.length) {
-        setManual(true);
-        setCode(l.code);
-        setError('This code came without a server address. Enter it below.');
-        return;
-      }
-      pair(l.code, l.urls);
+      pair(l.code, l.urls.length ? l.urls : [server]);
     },
-    [pair],
+    [pair, server],
   );
 
   // opened from the iPhone Camera app with notch://pair?...
@@ -148,10 +143,8 @@ export function PairScreen({ onPaired, link, onLinkUsed, notice }: Props) {
       </Text>
       <Text style={[t.body, { color: c.ink2, marginTop: 10, textAlign: 'center', maxWidth: 320 }]}>
         {!manual
-          ? 'On your computer, open Notch Desktop and choose Pair your phone. Then scan the code it shows.'
-          : servedBy
-            ? 'Type the six-letter code shown under Pair your phone in Notch Desktop.'
-            : 'Type the address and the six-letter code shown under Pair your phone in Notch Desktop.'}
+          ? 'Scan the code from Notch Desktop (Settings › Add a device), or enter the code your robot gives you.'
+          : 'Say "Hey Notch, pair a new device" and type the 6-digit code your robot reads out. Or use the code from Add a device on a computer that\'s already connected.'}
       </Text>
       {notice && !error ? (
         <Text style={[t.small, { color: c.warn, marginTop: 14, textAlign: 'center' }]}>{notice}</Text>
@@ -183,21 +176,28 @@ export function PairScreen({ onPaired, link, onLinkUsed, notice }: Props) {
           {manual ? (
             <>
               <Field
-                label="Server address"
-                value={server}
-                onChangeText={setServer}
-                placeholder="192.168.1.20:8765"
-                autoFocus={!WEB && !servedBy}
-              />
-              <Field
                 label="Code"
                 value={code}
                 onChangeText={(v) => setCode(cleanCode(v))}
-                placeholder="K7Q2MX"
+                placeholder="123456"
                 code
                 onSubmit={submitManual}
-                autoFocus={!!servedBy}
+                autoFocus
               />
+              {servedBy ? null : showServer ? (
+                <Field
+                  label="Server address"
+                  value={server}
+                  onChangeText={setServer}
+                  placeholder="192.168.1.20:8765"
+                  onSubmit={submitManual}
+                />
+              ) : (
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
+                  <Text style={[t.small, { color: c.ink3 }]}>Server: {hostOf(server)}</Text>
+                  <TextButton label="Change" color={c.ink2} onPress={() => setShowServer(true)} />
+                </View>
+              )}
               <PrimaryButton
                 label={busy ? 'Pairing…' : 'Pair'}
                 onPress={submitManual}

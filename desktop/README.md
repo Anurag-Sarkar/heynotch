@@ -65,8 +65,9 @@ is the control centre. It opens by itself only the first time.
 - **Settings › Alerts & quiet hours**: quiet hours (the robot only speaks for timers, reminders and printer problems)
   and which alerts you want. **Settings › General › Robot**: volume, microphone on/off, Wi-Fi, firmware, Restart.
 
-**Pair your phone:** Activity › Pair your phone (or Settings › Phone & pairing) shows a QR code for the Notch iPhone
-app. To connect this computer to Notch on a website: Settings › Phone & pairing › Pair with a code.
+**Add a device:** Settings › Phone & pairing › Add a device shows a code (and a QR code for the Notch iPhone app) for
+a new phone or computer. To connect this computer: Settings › Phone & pairing, type the 6-digit code your robot reads
+out ("Hey Notch, pair a new device") or one from Add a device on another device.
 
 ## What Notch can do here
 

@@ -7,6 +7,8 @@ const sys = require('./sys');
 const { defaultFolders, systemFolder, pretty } = require('./tools/paths');
 
 const SECRETS = [['token'], ['upscaler', 'stabilityKey']];
+// Where Notch lives on the internet: a new computer pairs here with just a code (Change… for a server at home)
+const DEFAULT_SERVER = process.env.NOTCH_DEFAULT_SERVER || 'https://notch.heynotch.in';
 
 function computerName() {
   if (sys.IS_MAC) {
@@ -117,4 +119,4 @@ class Settings {
   onChange(fn) { this.listeners.push(fn); }
 }
 
-module.exports = { Settings, defaults };
+module.exports = { Settings, defaults, DEFAULT_SERVER };

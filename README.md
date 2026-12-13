@@ -124,9 +124,11 @@ settings one click away.
   [mobile/README.md](mobile/README.md).
 - **Web app**: the iPhone app's web build, served by this server at `http://<server>:8765/app`.
 
-**Pairing.** Notch Desktop on this computer: Settings › Phone & pairing › Pair (or Activity › Pair your phone)
-shows a QR code; scan it in the iPhone app. From anywhere else: open `http://<server>:8765/devices`, make a code,
-and enter it in the app. Devices are listed (and unpaired) on the same page. Tokens are stored hashed in
+**Pairing.** A new phone or computer only needs a 6-digit code. Say **"Hey Notch, pair a new device"** and the
+robot reads one out (that's how the first device pairs), or use **Add a device** in Settings on a phone or computer
+that's already connected (Notch Desktop also shows a QR code for the iPhone app). The apps redeem the code at
+https://notch.heynotch.in unless you tap Change. The admin page `http://<server>:8765/devices` also makes codes and
+lists (and unpairs) devices. Tokens are stored hashed in
 `data/devices.json`. Once the server is on a website, set `PUBLIC_URL` in `.env` so QR codes point there.
 
 **Notch speaks up on its own** (`server/brief.py`): a short morning brief the first time you talk to it after

@@ -49,17 +49,21 @@ function applyTheme() {
   if (t === 'system') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
 }
 
+// never paired: no token and still the out-of-the-box address (a fresh install somewhere other than the server)
+const neverPaired = () => !connected() && !S.settings.token
+  && String(S.settings.serverUrl || 'http://localhost:8765').replace(/\/+$/, '') === 'http://localhost:8765';
+
 function renderStatus() {
   const st = S.status;
   const paused = S.settings.paused;
   let dot = 'bad';
-  let text = st.error || 'Offline';
+  let text = neverPaired() ? 'Not connected yet' : (st.error || 'Offline');
   if (paused) { dot = 'warn'; text = 'Paused'; } else if (st.state === 'connected') { dot = 'ok'; text = st.deviceOnline ? '' : 'Robot offline'; } else if (st.state === 'connecting') { dot = 'warn'; text = 'Connecting…'; } else if (st.state === 'refused') { text = 'Not paired'; }
   $('#dot').className = `dot ${dot}`;
   $('#dot').title = st.error || '';
   $('#stateText').textContent = text;
   document.body.classList.toggle('off', st.state !== 'connected');
-  $('#foot').textContent = st.state === 'connected' ? '' : (st.error || 'Not connected to Notch');
+  $('#foot').textContent = st.state === 'connected' ? '' : neverPaired() ? 'Not connected yet' : (st.error || 'Not connected to Notch');
   updateSend();
   if (st.state === 'connected' && !historyLoaded) { historyLoaded = true; loadConversations(); loadPins(); renderHome(); }
   const isOn = st.state === 'connected';
@@ -313,35 +317,43 @@ function drawVolume() {
 // Once this computer is connected, pairing is done: it just says where it's connected. The address / code form is
 // only for the first time, or moving to another server ("Connect to a different server…").
 let showConnect = false;
+let showAddr = false;          // the server address box in the connect form (hidden: the code is all you need)
+const LOCAL_SERVER = 'http://localhost:8765';
+const hostOf = (u) => String(u || '').replace(/^[a-z]+:\/\//i, '').replace(/\/+$/, '');
 function connectGroup() {
   const st = S.status || {};
   const connected = st.state === 'connected';
-  const url = S.settings.serverUrl || 'http://localhost:8765';
-  const devicesPage = `${url.replace(/\/+$/, '')}/devices`;
+  const url = S.settings.serverUrl || LOCAL_SERVER;
+  // where a code is redeemed: the server it's on now, or (a fresh computer) Notch's own address
+  const pairAt = !connected && url.replace(/\/+$/, '') === LOCAL_SERVER ? (S.defaultServer || url) : url;
   const status = connected ? 'Connected' : (st.error || st.state || 'Not connected');
   const nameRows = [
     row('This computer\'s name', 'How Notch and your other devices see it.', txt('label')),
   ];
   const form = [
-    row('Server address', 'Where your Notch server runs: http://&lt;its home IP&gt;:8765 at home, or your website (https://…) from anywhere.', txt('serverUrl', 'http://localhost:8765')),
-    `<div class="row stack"><div>Pair with a code<div class="sub">Only needed once per computer. Open the server's Devices page (<code>${esc(devicesPage)}</code>, it asks for the admin PIN), click <b>Make a pairing code</b>, then type the address and the code it shows here.</div></div>
-      <div style="display:flex;gap:8px"><input type="text" id="rAddr" class="wide" placeholder="https://notch.example.com" value="${esc(url)}"><input type="text" id="rCode" placeholder="CODE" style="width:110px;text-transform:uppercase"><button class="btn" id="rGo">Connect</button></div></div>`,
+    `<div class="row stack"><div>Pairing code<div class="sub">Say <b>"Hey Notch, pair a new device"</b> and your robot reads you a 6-digit code. Or, on a phone or computer that's already connected, open Settings › <b>Add a device</b>.</div></div>
+      <div style="display:flex;gap:8px"><input type="text" id="rCode" placeholder="6-digit code" inputmode="numeric" autocomplete="one-time-code" maxlength="9" style="width:170px;letter-spacing:.12em"><button class="btn primary" id="rGo">Connect</button></div>
+      <div class="sub" id="rAddrLine"${showAddr ? ' hidden' : ''}>Server: ${esc(hostOf(pairAt))} · <button class="link" id="rAddrShow">Change</button></div>
+      <div id="rAddrBox"${showAddr ? '' : ' hidden'}><input type="text" id="rAddr" class="wide" placeholder="${esc(S.defaultServer || 'https://notch.example.com')}" value="${esc(pairAt)}">
+        <div class="sub" style="margin-top:6px">Only for a server of your own: http://&lt;its home IP&gt;:8765 at home, or its website.</div></div></div>`,
+  ];
+  const advanced = [
     row('Tool prefix', `Notch sees tools as <code>${esc(S.settings.device || 'desktop')}__open_app</code>.`, txt('device', 'desktop')),
     row('Shared token', 'Only if the server uses DESKTOP_TOKEN. Pairing fills this in by itself.', txt('token', '', 'password')),
   ];
   if (connected && !showConnect) {
     return group('Connected to Notch', [
-      row('Server', `<code>${esc(url)}</code><br>Paired: nothing more to do. Your phone pairs with the button above.`,
+      row('Server', `<code>${esc(url)}</code><br>Paired: nothing more to do. Add a phone or another computer with the button above.`,
         '<button class="btn" id="sReconnect">Reconnect</button>'),
       ...nameRows,
       row('Moving to another server?', 'Only if your Notch server moved (a new address or your website).', '<button class="btn" id="sChange">Connect to a different server…</button>'),
     ]);
   }
   return group(connected ? 'Connect to a different server' : 'Connect this computer to Notch', [
-    row('Connection', esc(status), `${connected ? '<button class="btn" id="sChangeDone">Cancel</button> ' : ''}<button class="btn" id="sReconnect">Reconnect</button>`),
+    ...(neverPaired() ? [] : [row('Connection', esc(status), `${connected ? '<button class="btn" id="sChangeDone">Cancel</button> ' : ''}<button class="btn" id="sReconnect">Try again</button>`)]),
     ...form,
     ...nameRows,
-  ]);
+  ]) + `<details class="adv"><summary>Advanced</summary>${group('', advanced)}</details>`;
 }
 
 // ---------------- pairing ----------------
@@ -352,11 +364,12 @@ async function openPairing() {
   const r = await notch.pairCode();
   if (r.error) { showModal(`<h2>Couldn't make a code</h2><p>${esc(r.error)}</p><div class="actions"><button class="btn" data-x>Close</button></div>`); return; }
   const before = new Set(((await notch.devices()).devices || []).map((d) => d.id));
-  showModal(`<h2>Pair your phone</h2>
-    <p>Open Notch on your iPhone and tap <b>Scan code</b>.</p>
+  const shown = /^\d{6}$/.test(r.code) ? `${r.code.slice(0, 3)} ${r.code.slice(3)}` : r.code;
+  showModal(`<h2>Add a phone or computer</h2>
+    <p><b>Phone:</b> open the Notch app and tap <b>Scan code</b>.<br><b>Computer:</b> open Notch Desktop and type the code.</p>
     <img class="qr" src="${r.qr}" alt="Pairing code">
-    <div class="code">${esc(r.code)}</div>
-    <div class="hint">Or enter this code with ${esc(r.urls[0] || 'the server address')}. Works for 10 minutes.</div>
+    <div class="code">${esc(shown)}</div>
+    <div class="hint">Works once, for 10 minutes.</div>
     <div class="actions"><button class="btn" data-x>Done</button></div>`);
   clearInterval(pairPoll);
   pairPoll = setInterval(async () => {
@@ -460,10 +473,11 @@ const RENDER = {
       row('Print farm', '', `<div class="seg" data-pseg>${[['all', 'Everything'], ['errors', 'Problems only'], ['off', 'Nothing']].map(([v, l]) => `<button data-v="${v}" class="${(p.printer || 'all') === v ? 'on' : ''}">${l}</button>`).join('')}</div>`),
     ])}`;
   },
-  pairing: () => `<h1>Phone &amp; pairing</h1><p class="lead">Pair the Notch app on your iPhone, or connect this computer to Notch on your website.</p>
-    ${group('', [row('Pair your phone', 'Shows a code to scan with the Notch app.', '<button class="btn primary" id="sPair">Pair</button>')])}
+  pairing: () => (connected() ? `<h1>Phone &amp; pairing</h1><p class="lead">Add your phone or another computer, or see what's connected to Notch.</p>
+    ${group('', [row('Add a device', 'Shows a code for a new phone or computer. Your robot can also give you one: "Hey Notch, pair a new device".', '<button class="btn primary" id="sPair">Add a device</button>')])}
     <div class="group-title">Paired devices</div><div class="group" id="sDevices"><div class="row"><div class="grow sub">Loading…</div></div></div>
-    ${connectGroup()}`,
+    ${connectGroup()}` : `<h1>Phone &amp; pairing</h1><p class="lead">Connect this computer to Notch with a pairing code. Then you can add your phone and other computers here.</p>
+    ${connectGroup()}`),
   abilities: () => {
     const groups = {};
     S.catalog.forEach((t) => { (groups[t.category] = groups[t.category] || []).push(t); });
@@ -597,10 +611,13 @@ function bindSettings() {
   on('sChangeDone', () => { showConnect = false; renderSettings(); });
   on('sLogs', () => notch.openLogs());
   on('sUndo', async () => { toast(await notch.undo()); });
+  on('rAddrShow', () => { showAddr = true; $('#rAddrLine', root).hidden = true; $('#rAddrBox', root).hidden = false; $('#rAddr', root).focus(); });
+  const code = $('#rCode', root);
+  if (code) code.onkeydown = (e) => { if (e.key === 'Enter') $('#rGo', root).click(); };
   on('rGo', async () => {
-    const r = await notch.redeem($('#rAddr').value, $('#rCode').value);
+    const r = await notch.redeem($('#rAddr', root).value, $('#rCode', root).value);
     toast(r.error || 'Connected');
-    if (!r.error) { showConnect = false; S = await notch.state(); renderSettings(); }
+    if (!r.error) { showConnect = false; showAddr = false; S = await notch.state(); renderSettings(); }
   });
   on('sRestart', () => {
     showModal(`<h2>Restart the robot?</h2><p>It'll be back in about 20 seconds.</p><div class="actions"><button class="btn" data-x>Cancel</button><button class="btn primary" id="mRestart">Restart</button></div>`);
@@ -629,7 +646,7 @@ function bindSettings() {
   });
   on('waLink', async () => { waState = await notch.whatsappLink(); renderSettings(); });
   on('waImport', async () => { const r = await notch.whatsappImport(); if (r && r.error) toast(r.error); else if (r && r.ok) toast('Brought over: connecting…'); });
-  if (section === 'pairing') loadDevicesInto($('#sDevices'));
+  if (section === 'pairing' && $('#sDevices')) loadDevicesInto($('#sDevices'));
   if (section === 'routines') bindRoutines();
   if (section === 'snippets') bindSnippets();
   if (section === 'watch') bindWatch();
@@ -1130,6 +1147,26 @@ function routinesHtml() {
 }
 
 let homeBusy = false;
+// Home on a computer that was never paired: one card, a code and Connect (what Settings > Phone & pairing has)
+function drawPairCard() {
+  const el = $('#hpair');
+  if (!el) return;
+  if (!neverPaired()) { el.innerHTML = ''; return; }
+  if ($('#hpCode', el)) return;                    // keep what he's typing
+  el.innerHTML = `<div class="brief pcard"><div class="bhead">Connect to Notch</div>
+    <p class="sub">Say <b>"Hey Notch, pair a new device"</b> and type the 6 digits your robot reads out. Or use <b>Add a device</b> in Settings on a phone or computer that's already connected.</p>
+    <div class="prow"><input id="hpCode" placeholder="6-digit code" inputmode="numeric" autocomplete="one-time-code" maxlength="9"><button class="btn primary" id="hpGo">Connect</button></div>
+    <div class="sub">Server: ${esc(hostOf(S.defaultServer || ''))} · <button class="link" id="hpMore">Change</button></div></div>`;
+  const go = async () => {
+    const r = await notch.redeem(S.defaultServer || '', $('#hpCode').value);
+    toast(r.error || 'Connected');
+    if (!r.error) { S = await notch.state(); el.innerHTML = ''; renderStatus(); }
+  };
+  $('#hpGo').onclick = go;
+  $('#hpCode').onkeydown = (e) => { if (e.key === 'Enter') go(); };
+  $('#hpMore').onclick = () => { show('settings'); const b = document.querySelector('[data-s=pairing]'); if (b) b.click(); setTimeout(() => { const s = $('#rAddrShow'); if (s) s.click(); }, 50); };
+}
+
 async function renderHome() {
   if (!S || homeBusy) return;
   homeBusy = true;
@@ -1160,7 +1197,7 @@ async function renderHome() {
       <form class="hask" id="hask"><input id="haskIn" placeholder="Ask Notch anything…" autocomplete="off">
         <button type="submit" class="send" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button></form>
       <div class="qas" id="qas"></div>
-      <div id="hbrief"></div><div id="approvals"></div><div id="halerts"></div><div id="htrack"></div><div id="hnotes"></div><div id="htoday"></div><div id="hroutines"></div>`;
+      <div id="hpair"></div><div id="hbrief"></div><div id="approvals"></div><div id="halerts"></div><div id="htrack"></div><div id="hnotes"></div><div id="htoday"></div><div id="hroutines"></div>`;
     $('#haskIn').value = typed;
     $('#hask').onsubmit = async (e) => {         // asking from Home continues the conversation going on now
       e.preventDefault();
@@ -1173,6 +1210,7 @@ async function renderHome() {
   }
   $('#hgreet').textContent = greeting();
   box.classList.toggle('offline', !connected());   // the controls need Notch: greyed out until it's back
+  drawPairCard();
   renderHomeStatus();
   drawQuick();
   drawBrief();

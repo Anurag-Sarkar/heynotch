@@ -51,11 +51,14 @@ AT_COMPUTER_S = 120          # he's "at" the computer he touched last, for this 
 TOOL_REPLY_S = 45            # a computer that just ran a tool for him also gets Notch's answer
 DEVICES_FILE = "devices.json"  # inside data/
 CODE_TTL = 600
-CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+CODE_CHARS = "0123456789"   # digits: easy to hear when the robot reads one out, and to type on a phone
+CODE_LEN = 6
+WRONG_CODES_MAX = 20         # wrong codes from anyone within CODE_TTL: then every open code is cancelled
 
 _clients: dict = {}          # key -> Client (key = device id when paired, else the device prefix)
 _codes: dict = {}            # pairing code -> expiry time
 _tries: dict = {}            # ip -> recent failed pairing attempts
+_wrong: list = []            # every recent failed pairing attempt (guessing from many addresses at once)
 
 
 def _slug(s) -> str:
@@ -100,7 +103,9 @@ def new_code() -> dict:
     now = time.time()
     for c in [c for c, exp in _codes.items() if exp < now]:
         _codes.pop(c)
-    code = "".join(secrets.choice(CODE_CHARS) for _ in range(6))
+    code = "".join(secrets.choice(CODE_CHARS) for _ in range(CODE_LEN))
+    while code in _codes:
+        code = "".join(secrets.choice(CODE_CHARS) for _ in range(CODE_LEN))
     _codes[code] = now + CODE_TTL
     urls = server_urls()
     link = f"notch://pair?c={code}&u=" + "|".join(quote(u, safe="") for u in urls)
@@ -155,7 +160,8 @@ class PairBody(BaseModel):
 
 @router.post("/api/pair")
 async def pair(body: PairBody, request: Request):
-    ip = request.client.host if request.client else "?"
+    import web_admin
+    ip = web_admin._who(request)                    # through the tunnel everyone is 127.0.0.1: use the real address
     now = time.time()
     recent = [t for t in _tries.get(ip, []) if now - t < 300]
     if len(recent) >= 10:
@@ -164,6 +170,14 @@ async def pair(body: PairBody, request: Request):
     exp = _codes.pop(code, None)
     if not exp or exp < now:
         _tries[ip] = recent + [now]
+        if len(_tries) > 1000:
+            _tries.clear()
+        _wrong[:] = [t for t in _wrong if now - t < CODE_TTL] + [now]
+        if len(_wrong) >= WRONG_CODES_MAX and _codes:   # someone is guessing: no open code can be found by luck
+            _codes.clear()
+            activity.log("error", f"pairing: {len(_wrong)} wrong codes in {CODE_TTL // 60} min, open codes cancelled")
+            _wrong.clear()                               # the next code starts with a fresh allowance
+            raise HTTPException(429, "Too many wrong codes were tried. Ask Notch for a new code.")
         raise HTTPException(404, "That code is wrong or has expired.")
     token = secrets.token_urlsafe(32)
     dev = {"id": "d_" + secrets.token_hex(5), "name": body.name.strip()[:60] or "Device",
@@ -171,8 +185,27 @@ async def pair(body: PairBody, request: Request):
            "token_hash": _hash(token), "created": now, "last_seen": now}
     _save_devices(_devices() + [dev])
     activity.log("session", f"paired a new {dev['kind']}: {dev['name']}")
+    _broadcast({"type": "devices", "devices": device_list(), "added": dev["id"]})   # lists refresh; a shown code is used up
     return {"token": token, "device_id": dev["id"], "server": "Notch", "user": config.USER_NAME,
             "url": str(request.base_url).rstrip("/")}
+
+
+# Notch reads a code out loud: the way to pair the very first phone or computer (owning the robot is the proof)
+PAIR_TOOL = {
+    "name": "make_pairing_code",
+    "description": ("Make a one-time code that connects a NEW phone or computer to you (the Notch app or Notch "
+                    "Desktop asks for it). Use when he wants to pair, connect, set up or add a phone, laptop, PC, "
+                    "tablet or browser. The code works once, for 10 minutes."),
+    "input_schema": {"type": "object", "properties": {}},
+}
+
+
+def pairing_code_for_voice() -> str:
+    c = new_code()
+    spoken = " ".join(c["code"][:3]) + ", " + " ".join(c["code"][3:])
+    return (f"Pairing code: {c['code']} (say it as: {spoken}). Works once, for 10 minutes. Read the six digits out "
+            f"slowly, one at a time, in two groups of three, then tell him to type them in the Notch app on the new "
+            f"phone or computer. If he asks, say it again; don't make a new one.")
 
 
 def _admin(request: Request):

@@ -8,16 +8,22 @@ Server side: `server/desktop_bridge.py`. Clients always dial OUT to the server, 
 
 A device is paired once and then keeps a long-lived token (store it in the Keychain / safeStorage).
 
-1. Something already trusted asks the server for a **pairing code**: Notch Desktop on the server's own computer
-   ("Pair your phone" shows a QR code), or the server's website (`/devices`, same login rules as the control site).
-2. The QR code is a link: `notch://pair?c=K7Q2MX&u=<url1>|<url2>` (URLs percent-encoded, `|`-separated). `u` lists the
-   addresses the server can be reached at (Wi-Fi addresses, `PUBLIC_URL`). People can also type the code and an
-   address by hand.
+1. Something already trusted asks the server for a **pairing code**:
+   - the robot: "Hey Notch, pair a new device" (the brain's `make_pairing_code` tool; it reads the 6 digits out).
+     This is how the very first device pairs: owning the robot is the proof;
+   - any paired device: Notch Desktop › Settings › Phone & pairing › Add a device (code + QR), the phone app ›
+     Settings › Add a device (code), both with the `pair_code` message;
+   - the server's website (`/devices`, admin PIN).
+2. The QR code is a link: `notch://pair?c=482193&u=<url1>|<url2>` (URLs percent-encoded, `|`-separated). `u` lists the
+   addresses the server can be reached at (Wi-Fi addresses, `PUBLIC_URL`). People can also type just the code: the
+   apps redeem it at Notch's own address (`DEFAULT_SERVER`, https://notch.heynotch.in) unless you tap Change and
+   give another one.
 3. The new device redeems it:
    ```
-   POST <url>/api/pair   {"code": "K7Q2MX", "name": "Anurag's iPhone", "kind": "phone" | "desktop"}
+   POST <url>/api/pair   {"code": "482193", "name": "Anurag's iPhone", "kind": "phone" | "desktop"}
    200 {"token": "<secret>", "device_id": "d_ab12…", "server": "Notch", "user": "Anurag", "url": "<url that worked>"}
-   400/404 {"detail": "That code is wrong or has expired."}     (codes: 6 chars A-Z 2-9, valid 10 minutes, single use)
+   400/404 {"detail": "That code is wrong or has expired."}     (codes: 6 digits, valid 10 minutes, single use)
+   429 too many wrong codes: 10 per address in 5 min, or 20 from anyone in 10 min (then every open code is cancelled)
    ```
    Try each URL from the QR in order (2 s timeout each) and keep the first that answers.
 4. Connect with the token (below). A revoked token gets `error` + close code 4401: go back to the pairing screen.

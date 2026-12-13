@@ -414,6 +414,22 @@ module.exports.run = async ({ app, win, settings, conn, runTool, state, pill, dr
   }
 
   // window screenshot
+  // a fresh computer pairs from Home with just a code (NOTCH_PAIR_CODE from a test server = NOTCH_DEFAULT_SERVER)
+  if (process.env.NOTCH_PAIR_CODE) {
+    const js = (code) => win.webContents.executeJavaScript(code);
+    await js("document.querySelector('[data-view=home]').click()");
+    await new Promise((r) => setTimeout(r, 1500));
+    const card = await js("!!document.getElementById('hpCode')");
+    if (card) await js(`document.getElementById('hpCode').value = ${JSON.stringify(process.env.NOTCH_PAIR_CODE)}; document.getElementById('hpGo').click()`);
+    for (let i = 0; i < 40 && conn.status().state !== 'connected'; i++) await new Promise((r) => setTimeout(r, 250));
+    const s = settings.get();
+    report.push({ pass: card && conn.status().state === 'connected' && !!s.token && s.serverUrl === process.env.NOTCH_DEFAULT_SERVER,
+      name: 'pair from Home with just a code', args: process.env.NOTCH_PAIR_CODE,
+      output: `card ${card} · ${conn.status().state} · ${s.serverUrl} · token ${s.token ? 'yes' : 'no'}` });
+    await new Promise((r) => setTimeout(r, 800));
+    report.push({ pass: !(await js("!!document.getElementById('hpCode')")), name: 'the connect card is gone once paired', args: '', output: '' });
+  }
+
   if (process.env.NOTCH_SNAPSHOT) {
     win.setSize(1000, 680);
     win.webContents.setBackgroundThrottling(false);      // a window behind others still paints (no stale pictures)

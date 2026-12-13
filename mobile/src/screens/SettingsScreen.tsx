@@ -16,7 +16,7 @@ import * as haptics from '../native/haptics';
 import { stopSpeaking } from '../native/speech';
 import { type Appearance, updateSettings, useSettings } from '../store/settings';
 import { useStore } from '../store/store';
-import { page, serif, type as t, useTheme } from '../theme';
+import { mono, page, serif, type as t, useTheme } from '../theme';
 
 function Toggle({
   value,
@@ -113,6 +113,18 @@ export function SettingsScreen({ active, onUnpair }: { active: boolean; onUnpair
     );
     if (ok) onUnpair();
   };
+
+  // Add a device: a code from Notch for a new phone or computer, shown until it's used or runs out
+  const [, tick] = useState(0);
+  const pc = s.pairCode && s.pairCode.until > Date.now() ? s.pairCode : null;
+  useEffect(() => {
+    if (!pc) return;
+    const id = setInterval(() => tick((n) => n + 1), 15000);
+    return () => clearInterval(id);
+  }, [pc]);
+  useEffect(() => {
+    if (pc && s.devices) connection.requestDevices();   // a new device shows up in the list once it pairs
+  }, [pc?.code]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const unpairOther = async (d: PairedDevice) => {
     const ok = await confirm(`Unpair ${d.name}?`, 'It will need a new pairing code to connect to Notch again.', 'Unpair');
@@ -238,6 +250,30 @@ export function SettingsScreen({ active, onUnpair }: { active: boolean; onUnpair
             ) : (
               <Row label="No paired devices" />
             )}
+            {connected ? (
+              pc ? (
+                <View style={{ paddingHorizontal: 16, paddingVertical: 14, gap: 6 }}>
+                  <Text style={[t.label, { color: c.ink3 }]}>Code for the new device</Text>
+                  <Text selectable style={{ fontFamily: mono, fontSize: 30, letterSpacing: 6, color: c.ink }}>
+                    {/^\d{6}$/.test(pc.code) ? `${pc.code.slice(0, 3)} ${pc.code.slice(3)}` : pc.code}
+                  </Text>
+                  <Text style={[t.small, { color: c.ink2 }]}>
+                    Type it in Notch Desktop on the new computer, or in the Notch app on the new phone. Works once, for{' '}
+                    {Math.max(1, Math.round((pc.until - Date.now()) / 60000))} more min.
+                  </Text>
+                </View>
+              ) : (
+                <Row
+                  label="Add a device"
+                  sub="A code for a new phone or computer"
+                  onPress={() => {
+                    haptics.tap();
+                    connection.requestPairCode();
+                  }}
+                  chevron
+                />
+              )
+            ) : null}
           </Section>
 
           <Section label="Appearance">

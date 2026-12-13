@@ -188,7 +188,7 @@ current_turn = contextvars.ContextVar("current_turn", default=None)   # server.T
 
 def tools(app_tools: list) -> list:
     # app_tools: connected apps' tools Haiku should see now (picked by tool_picker.py)
-    t = [*memory.TOOLS, *reminders.TOOLS, *watches.TOOLS, *automations.TOOLS, *voices.TOOLS,
+    t = [*memory.TOOLS, *reminders.TOOLS, *watches.TOOLS, *automations.TOOLS, *voices.TOOLS, desktop_bridge.PAIR_TOOL,
          *[_send_note(x) for x in app_tools]]
     if config.WEB_SEARCH:
         t.insert(0, {
@@ -224,7 +224,8 @@ ACKS = {
 }
 GENERIC_ACKS = ["One sec.", "On it, boss.", "Let me check.", "Give me a moment."]  # pre-recorded at startup
 QUIET_TOOLS = {"remember", "list_remembered", "remove_remembered", "update_memory", "forget", *reminders.NAMES, *watches.NAMES, *automations.NAMES,
-               tool_picker.LOAD_TOOL, tool_picker.SEARCH_TOOL["name"], *voices.NAMES}  # instant, no ack
+               tool_picker.LOAD_TOOL, tool_picker.SEARCH_TOOL["name"], *voices.NAMES,
+               desktop_bridge.PAIR_TOOL["name"]}  # instant, no ack
 
 
 def ack_for(block) -> str | None:
@@ -441,6 +442,9 @@ async def handle_tool(name: str, args: dict) -> str:
             alerts.add("failed", f"{name.split('__', 1)[-1].replace('_', ' ').capitalize()} failed",
                        activity.short(said[6:].strip(), 300), _retry={"tool": name, "args": args})
         return out
+    if name == desktop_bridge.PAIR_TOOL["name"]:
+        activity.log("tool", "make_pairing_code (a new phone or computer)")
+        return desktop_bridge.pairing_code_for_voice()
     if name in voices.NAMES:
         out = await voices.run_tool(name, args)
         activity.log("tool", f"{name} {activity.short(args, 100)} -> {out[:200]}")

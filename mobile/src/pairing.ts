@@ -19,6 +19,13 @@ export type PairLink = { code: string; urls: string[] };
 const KEY = 'notch.pairing';
 const TIMEOUT_MS = 2500;
 export const DEFAULT_PORT = 8765;
+/** Where Notch lives on the internet: a new phone pairs here with just a code (Change… for a server at home). */
+export const DEFAULT_SERVER = 'https://notch.heynotch.in';
+
+/** "https://notch.heynotch.in" -> "notch.heynotch.in" */
+export function hostOf(u: string): string {
+  return String(u || '').replace(/^[a-z]+:\/\//i, '').replace(/\/+$/, '');
+}
 
 function browserName(): string {
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
