@@ -14,6 +14,8 @@ import { RobotSheet } from "../components/RobotSheet";
 import { Row, Section, Segmented } from "../components/Group";
 import { Icon } from "../components/Icon";
 import { VolumeRow } from "../components/VolumeRow";
+import { VoiceSheet } from "../components/VoiceSheet";
+import { loadVoiceNow, useVoiceNow } from "../voices";
 import { AccountSection } from "../components/AccountSection";
 import { loadPairing } from "../pairing";
 import {
@@ -151,6 +153,11 @@ export function SettingsScreen({
   const connected = s.state === "connected";
   const [sub, setSub] = useState<"automations" | null>(null);
   const [robotOpen, setRobotOpen] = useState(false);
+  const [voiceOpen, setVoiceOpen] = useState(false);
+  const voice = useVoiceNow();
+  useEffect(() => {
+    if (active && connected) loadVoiceNow(); // once: the voice Notch speaks with (Settings > Robot > Voice)
+  }, [active, connected]);
   // signed in with an account: Settings > Account lists the devices and adds computers, so the old list hides
   const [signedIn, setSignedIn] = useState(false);
   useEffect(() => {
@@ -287,6 +294,18 @@ export function SettingsScreen({
                   <Text style={[t.body, { color: c.ink2 }]}>{robotStatus}</Text>
                 </View>
               }
+            />
+            <Row
+              label="Voice"
+              value={
+                voice?.title
+                  ? `${voice.title} · Fish Audio`
+                  : connected
+                    ? "Fish Audio voices"
+                    : "—"
+              }
+              onPress={connected ? () => setVoiceOpen(true) : undefined}
+              chevron={connected}
             />
             <VolumeRow v={s.volume} connected={connected} />
           </Section>
@@ -505,6 +524,7 @@ export function SettingsScreen({
         <AutomationsScreen active={active} onBack={() => setSub(null)} />
       ) : null}
       <RobotSheet visible={robotOpen} onClose={() => setRobotOpen(false)} />
+      <VoiceSheet visible={voiceOpen} onClose={() => setVoiceOpen(false)} />
     </View>
   );
 }

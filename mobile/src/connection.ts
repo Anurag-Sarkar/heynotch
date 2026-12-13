@@ -185,6 +185,8 @@ type Handlers = {
   /** replies to the app's own controls: track_result, alert_result, automation_result, handoff_result,
    *  conversation_deleted, robot (controls.ts turns them into short notices) */
   control: (msg: Record<string, any>) => void;
+  /** replies to the voice picker: voices, voice_sample, voice_set (voices.ts matches them to its requests) */
+  voice: (msg: Record<string, any>) => void;
 };
 
 export const APP_VERSION = Constants.expoConfig?.version ?? '1.0.0';
@@ -553,6 +555,7 @@ export class Connection {
     conversation: new Set(),
     alert: new Set(),
     control: new Set(),
+    voice: new Set(),
   };
   private appStateSub: { remove: () => void } | null = null;
   private featureTimer: ReturnType<typeof setTimeout> | undefined;
@@ -841,6 +844,11 @@ export class Connection {
         this.emit('history', list);
         break;
       }
+      case 'voices':
+      case 'voice_sample':
+      case 'voice_set':
+        this.emit('voice', msg);
+        break;
       case 'volume': {
         const v = asVolume(msg);
         if (v) this.patch({ volume: v });

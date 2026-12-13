@@ -501,3 +501,19 @@ mark { background: color-mix(in srgb, var(--accent) 22%, transparent); color: in
 .offline .tacts, .offline .aacts, .offline .ax, .offline .switch, .offline [data-t="stop"], .offline .qa:not([data-qa="snip"]) { opacity: .35; pointer-events: none; }
 .offnote { padding: 6px 10px 0; font-size: 12px; }
 .titem > .sub { color: var(--ink3); font-size: 12.5px; white-space: nowrap; }
+
+/* Notch's voice picker (Settings > General > Robot > Voice) */
+.modal-card.wide { width: 560px; text-align: left; }
+.modal-card.wide h2, .modal-card.wide > p { text-align: left; }
+.vpbar { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; }
+.vpbar input { flex: 1; min-width: 180px; }
+.vplist { max-height: min(52vh, 460px); overflow: auto; border: 1px solid var(--line); border-radius: 14px; padding: 4px; }
+.vpitem { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; }
+.vpitem:hover { background: var(--surface2); }
+.vpitem.cur { background: var(--surface2); }
+.vpitem .grow { min-width: 0; }
+.vptitle { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vpitem .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vpplay { width: 34px; padding: 0; flex: none; }
+.vphead { font-size: 12px; color: var(--ink2); text-transform: uppercase; letter-spacing: .04em; padding: 10px 10px 4px; }
+.vpmore { text-align: center; padding: 8px; }

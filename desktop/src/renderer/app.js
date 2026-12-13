@@ -408,7 +408,7 @@ function bindEyes(root) {
     };
   });
 }
-function closeModal() { $('#modal').hidden = true; clearInterval(pairPoll); }
+function closeModal() { $('#modal').hidden = true; clearInterval(pairPoll); $('#modalCard').classList.remove('wide'); stopSample(); }
 $('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') closeModal(); });
 
 // ---------------- settings ----------------
@@ -429,12 +429,102 @@ const seg = (key, opts) => `<div class="seg" data-seg="${key}">${opts.map(([v, l
 const group = (title, rows) => `${title ? `<div class="group-title">${title}</div>` : ''}<div class="group">${rows.join('')}</div>`;
 const found = (p, missing) => (p ? `<span class="sub ok">Found</span>` : `<span class="sub">${esc(missing)}</span>`);
 
+// ---------------- Notch's voice (Fish Audio), server: fish_voices.py ----------------
+let voiceNow = { id: '', title: '', loaded: false };
+const VP = { query: '', gender: '', page: 1, items: [], mine: [], more: false, busy: false, audio: null, playing: '' };
+
+async function loadVoiceNow() {
+  voiceNow.loaded = true;
+  const r = await notch.server({ type: 'voices' });
+  if (r && r.current) { voiceNow = { ...r.current, loaded: true }; if ($('#voiceNow')) $('#voiceNow').textContent = voiceNow.title ? `${voiceNow.title} · Fish Audio` : 'Fish Audio voices'; }
+}
+
+function stopSample() {
+  if (VP.audio) { VP.audio.pause(); URL.revokeObjectURL(VP.audio.src); }
+  VP.audio = null; VP.playing = '';
+  $$('[data-vplay]').forEach((b) => { b.textContent = '▶'; b.title = 'Play a sample'; });
+}
+
+async function playSample(id, btn) {
+  if (VP.playing === id) { stopSample(); return; }
+  stopSample();
+  VP.playing = id;
+  btn.textContent = '…';
+  const r = await notch.server({ type: 'voice_sample', id });
+  if (VP.playing !== id) return;                     // another one was pressed meanwhile
+  if (!r || r.error || !r.data) { stopSample(); toast((r && r.error) || 'Couldn\'t play that sample.'); return; }
+  const bytes = Uint8Array.from(atob(r.data), (ch) => ch.charCodeAt(0));
+  VP.audio = new Audio(URL.createObjectURL(new Blob([bytes], { type: r.mime || 'audio/mpeg' })));
+  VP.audio.onended = stopSample;
+  btn.textContent = '■'; btn.title = 'Stop';
+  VP.audio.play().catch(() => stopSample());
+}
+
+function voiceItem(v) {
+  const cur = v.id === voiceNow.id;
+  const bits = [v.gender, ...v.tags.filter((t) => t !== v.gender).slice(0, 3)].filter(Boolean).map(esc).join(' · ');
+  return `<div class="vpitem ${cur ? 'cur' : ''}"><button class="btn small vpplay" data-vplay="${esc(v.id)}" title="Play a sample" ${v.has_sample ? '' : 'disabled'}>▶</button>
+    <div class="grow"><div class="vptitle">${esc(v.title)}</div><div class="sub">${bits || (v.mine ? 'your voice' : '&nbsp;')}</div></div>
+    ${cur ? '<span class="pill ok">In use</span>' : `<button class="btn small primary" data-vuse="${esc(v.id)}">Use</button>`}</div>`;
+}
+
+function drawVoices() {
+  const box = $('#vpList');
+  if (!box) return;
+  const mine = VP.mine.length ? `<div class="vphead">Your voices</div>${VP.mine.map(voiceItem).join('')}<div class="vphead">Fish Audio library</div>` : '';
+  box.innerHTML = (mine + VP.items.map(voiceItem).join('')) || `<p class="hint">${VP.busy ? 'Loading voices…' : 'No voices found.'}</p>`;
+  if (VP.more) box.insertAdjacentHTML('beforeend', '<div class="vpmore"><button class="btn" id="vpMore">Show more</button></div>');
+  $$('[data-vplay]', box).forEach((b) => { b.onclick = () => playSample(b.dataset.vplay, b); });
+  $$('[data-vuse]', box).forEach((b) => { b.onclick = () => useVoice(b.dataset.vuse, b); });
+  if ($('#vpMore')) $('#vpMore').onclick = () => loadVoices(VP.page + 1);
+}
+
+async function loadVoices(page = 1) {
+  VP.busy = true;
+  if (page === 1) { VP.items = []; VP.mine = []; drawVoices(); }
+  const want = { query: VP.query, gender: VP.gender };
+  const r = await notch.server({ type: 'voices', query: VP.query, gender: VP.gender, page });
+  if (want.query !== VP.query || want.gender !== VP.gender) return;      // typed on meanwhile: that search wins
+  VP.busy = false;
+  if (!r || r.error) { $('#vpList').innerHTML = `<p class="hint">${esc((r && r.error) || 'Couldn\'t load voices.')}</p>`; return; }
+  if (r.current) voiceNow = { ...r.current, loaded: true };
+  VP.page = page; VP.more = !!r.has_more;
+  VP.items = page === 1 ? r.items : [...VP.items, ...r.items.filter((x) => !VP.items.some((y) => y.id === x.id))];
+  if (page === 1) VP.mine = r.mine || [];
+  drawVoices();
+}
+
+async function useVoice(id, btn) {
+  btn.disabled = true; btn.textContent = '…';
+  const r = await notch.server({ type: 'voice_set', id });
+  if (!r || r.error) { toast((r && r.error) || 'Couldn\'t change the voice.'); btn.disabled = false; btn.textContent = 'Use'; return; }
+  voiceNow = { ...r.current, loaded: true };
+  toast(`Notch's voice is now ${voiceNow.title}`);
+  if ($('#voiceNow')) $('#voiceNow').textContent = `${voiceNow.title} · Fish Audio`;
+  drawVoices();
+}
+
+function openVoicePicker() {
+  showModal(`<h2>Notch's voice</h2><p>Voices from Fish Audio, most popular first. ▶ plays a sample, Use makes it Notch's voice.</p>
+    <div class="vpbar"><input type="search" id="vpQuery" placeholder="Search voices, e.g. narrator, calm, British" autocomplete="off" value="${esc(VP.query)}">
+    <div class="seg" id="vpGender">${[['', 'All'], ['female', 'Female'], ['male', 'Male']].map(([v, l]) => `<button data-v="${v}" class="${VP.gender === v ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+    <div class="vplist" id="vpList"></div>
+    <div class="actions"><button class="btn" data-x>Done</button></div>`);
+  $('#modalCard').classList.add('wide');
+  let t = null;
+  $('#vpQuery').oninput = () => { clearTimeout(t); t = setTimeout(() => { VP.query = $('#vpQuery').value.trim(); loadVoices(1); }, 400); };
+  $$('#vpGender button').forEach((b) => { b.onclick = () => { VP.gender = b.dataset.v; $$('#vpGender button').forEach((x) => x.classList.toggle('on', x === b)); loadVoices(1); }; });
+  loadVoices(1);
+}
+
 function robotRows() {
   const st = S.status;
   const r = st.robot || {};
   const online = connected() && st.deviceOnline;
   const up = r.uptime ? (r.uptime > 86400 ? `${Math.floor(r.uptime / 86400)} d` : r.uptime > 3600 ? `${Math.floor(r.uptime / 3600)} h` : `${Math.max(1, Math.floor(r.uptime / 60))} min`) : '';
   return [
+    row('Voice', `<span id="voiceNow">${esc(voiceNow.title ? `${voiceNow.title} · Fish Audio` : 'Fish Audio voices')}</span>`,
+      `<button class="btn" id="sVoice" ${connected() ? '' : 'disabled'}>Change</button>`),
     row('Volume', 'The robot\'s voice, chime and alarm. Also on the website, the phone, and by voice ("louder").', '<div id="volCtl" class="volctl"></div>'),
     row('Microphone', r.muted ? 'Off: the robot isn\'t listening at all, not even for “Hey Notch”. Its button turns it back on.' : 'On: listening for “Hey Notch”.',
       `<label class="switch"><input type="checkbox" id="sMic" ${r.muted ? '' : 'checked'} ${connected() ? '' : 'disabled'}><span></span></label>`),
@@ -593,6 +683,7 @@ function renderSettings() {
   $('#scontent').innerHTML = RENDER[section]();
   bindSettings();
   drawVolume();
+  if ($('#sVoice')) { $('#sVoice').onclick = openVoicePicker; if (!voiceNow.loaded && connected()) loadVoiceNow(); }
   if (keep) { const el = $(`#scontent [data-key="${keep}"]`); if (el) el.focus(); }
 }
 

@@ -694,6 +694,25 @@ def _mirror(entry: dict):
         loop.create_task(_safe_send(c, msg))
 
 
+async def _voices(c, kind: str, msg: dict):
+    """The apps' voice picker: list / search Fish voices, play a voice's sample, make one Notch's voice."""
+    import fish_voices
+    try:
+        if kind == "voices":
+            out = await fish_voices.browse(msg.get("query", ""), msg.get("gender", ""), msg.get("lang", "en"),
+                                           msg.get("page", 1))
+        elif kind == "voice_sample":
+            out = await fish_voices.sample(msg.get("id", ""))
+        else:
+            out = {"ok": True, "current": await fish_voices.choose(msg.get("id", ""))}
+            activity.log("session", f"voice chosen from {c.label}")
+    except ValueError as e:
+        out = {"error": str(e)}
+    except Exception as e:
+        out = {"error": f"Couldn't reach Fish Audio ({type(e).__name__}). Try again."}
+    await _safe_send(c, {"type": kind, **out})
+
+
 async def _safe_send(c: Client, msg: dict):
     try:
         await c.send(msg)
@@ -1139,6 +1158,8 @@ async def client_ws(ws: WebSocket):
                 if msg.get("test"):
                     volume.test()
                 await c.send({"type": "volume", **volume.info()})
+            elif kind in ("voices", "voice_sample", "voice_set"):   # pick Notch's Fish Audio voice (fish_voices.py)
+                asyncio.create_task(_voices(c, kind, msg))
     except WebSocketDisconnect:
         pass
     except Exception as e:
