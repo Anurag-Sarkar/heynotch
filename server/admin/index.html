@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'">
   <meta name="referrer" content="same-origin">
   <title>Notch admin</title>
   <link rel="stylesheet" href="/admin/styles.css">
@@ -39,8 +39,6 @@
       <div class="shead"><span>Listening</span></div>
       <button data-view="wake"><svg viewBox="0 0 24 24"><path d="M12 4v16M8 8v8M16 8v8M4 10.5v3M20 10.5v3"/></svg><span>Wake word</span></button>
       <button data-view="voiceid"><svg viewBox="0 0 24 24"><circle cx="10" cy="8" r="3.5"/><path d="M3.5 19.5a6.5 6.5 0 0 1 13 0"/><path d="M18 8.5a3 3 0 0 1 0 5M20.5 6.5a6 6 0 0 1 0 9"/></svg><span>Voice ID</span></button>
-      <button data-view="recordings"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg><span>Recordings</span></button>
-      <button data-view="lab"><svg viewBox="0 0 24 24"><path d="M9.5 3.5h5M10.5 3.5V9L5 18.5a1.5 1.5 0 0 0 1.3 2h11.4a1.5 1.5 0 0 0 1.3-2L13.5 9V3.5"/><path d="M7.5 14.5h9"/></svg><span>Audio lab</span></button>
 
       <div class="shead"><span>Customers</span></div>
       <button data-view="robots"><svg viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="11" rx="3"/><path d="M9.5 11v3M14.5 11v3M12 7V4.5"/></svg><span>Robots</span></button>

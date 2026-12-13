@@ -160,3 +160,25 @@ async def choose(vid: str) -> dict:
     view = _view(m)
     activity.log("session", f"voice changed to {view['title']} (Fish Audio)")
     return {"id": m["_id"], "title": view["title"], "provider": config.TTS_PROVIDER}
+
+
+COVER_BASE = "https://public-platform.r2.fish.audio/coverimage/"
+MAX_COVER = 600_000
+
+
+async def cover(vid: str) -> tuple[bytes, str]:
+    """A voice's picture from Fish Audio (for the admin page's voice cards). Raises ValueError if there's none."""
+    vid = voice_id(vid)
+    if not vid:
+        raise ValueError("That isn't a Fish Audio voice.")
+    hit = _cached(("cover", vid))
+    if hit:
+        return hit
+    r = await _http.get(COVER_BASE + vid)
+    kind = (r.headers.get("content-type") or "").split(";")[0]
+    if r.status_code != 200 or not kind.startswith("image/") or len(r.content) > MAX_COVER:
+        raise ValueError("No picture for this voice.")
+    if len([k for k in _cache if k[0] == "cover"]) > 120:          # pictures are the big items: keep at most ~120
+        for k in [k for k in _cache if k[0] == "cover"][:60]:
+            _cache.pop(k, None)
+    return _keep(("cover", vid), (r.content, kind))

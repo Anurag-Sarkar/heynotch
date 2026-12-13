@@ -46,3 +46,63 @@ async def admin_css():
 async def admin_styles():
     path, kind = FILES["styles.css"]
     return FileResponse(path, media_type=kind, headers=NO_CACHE)
+
+
+# ---------------- Notch's Fish Audio voice (the Voice page), admin PIN needed ----------------
+
+import base64
+
+from fastapi import HTTPException, Request
+from fastapi.responses import Response
+
+import fish_voices
+from web_admin import _allowed
+
+
+@router.get("/api/admin/fish/voices", include_in_schema=False)
+async def fish_list(request: Request, query: str = "", gender: str = "", lang: str = "en", page: int = 1):
+    _allowed(request)
+    try:
+        return await fish_voices.browse(query, gender, lang, page, size=24)
+    except Exception as e:
+        raise HTTPException(502, f"Couldn't reach Fish Audio ({type(e).__name__}).")
+
+
+@router.get("/api/admin/fish/sample/{vid}", include_in_schema=False)
+async def fish_sample(vid: str, request: Request):
+    _allowed(request)
+    try:
+        s = await fish_voices.sample(vid)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    except Exception as e:
+        raise HTTPException(502, f"Couldn't reach Fish Audio ({type(e).__name__}).")
+    return Response(base64.b64decode(s["data"]), media_type=s["mime"], headers={"cache-control": "private, max-age=3600"})
+
+
+@router.get("/api/admin/fish/cover/{vid}", include_in_schema=False)
+async def fish_cover(vid: str, request: Request):
+    _allowed(request)
+    try:
+        data, kind = await fish_voices.cover(vid)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    except Exception:
+        raise HTTPException(502, "Couldn't reach Fish Audio.")
+    return Response(data, media_type=kind, headers={"cache-control": "private, max-age=86400"})
+
+
+@router.post("/api/admin/fish/use", include_in_schema=False)
+async def fish_use(request: Request):
+    _allowed(request)
+    body = await request.json()
+    try:
+        return {"ok": True, "current": await fish_voices.choose(str(body.get("id", "")))}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.get("/api/admin/fish/current", include_in_schema=False)
+async def fish_current(request: Request):
+    _allowed(request)
+    return await fish_voices.current()

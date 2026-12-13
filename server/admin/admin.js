@@ -256,7 +256,7 @@ const SEC = {};
 
 // ---------------- Overview ----------------
 
-const OV = { volTest: null, lastLoaded: false };
+const OV = { volTest: null, voice: null };
 SEC.overview = {
   title: 'Overview',
   every: 5000,
@@ -264,18 +264,10 @@ SEC.overview = {
     <div class="group-title">Status</div><div class="group" id="ovStatus">${loadingRow()}</div>
     ${group('Robot volume', [row('Volume', 'Notch says a few words at the new level. Also in the apps, and by voice: “louder”.', '<div id="volCtl" class="volctl"><span class="sub">Loading…</span></div>')])}
     ${group('Make Notch say something', [`<div class="row"><input type="text" id="sayText" class="flex" placeholder="e.g. Testing one two three" maxlength="300"><button class="btn primary" id="sayGo">Say it</button></div>`])}
-    <div class="group-title hrow"><span>Last thing you said</span><button class="link" id="lastRefresh">Refresh</button></div>
-    <div class="group">${row('From the mic', 'Raw, as the robot sent it.', '<audio id="aRaw" controls preload="none"></audio>')}
-      ${row('Cleaned', 'What was sent to speech-to-text.', '<audio id="aClean" controls preload="none"></audio>')}</div>
-    <div class="group-title hrow"><span>Connected apps</span><button class="link" id="ovReloadAll">Reload all apps</button></div>
-    <div class="group" id="ovApps">${loadingRow()}</div>
     <div class="group-title">Recent errors</div><div class="group" id="ovErrs">${loadingRow()}</div>`,
   bind(el) {
     $('#sayGo', el).addEventListener('click', say);
     $('#sayText', el).addEventListener('keydown', (e) => { if (e.key === 'Enter') say(); });
-    $('#lastRefresh', el).addEventListener('click', () => run(loadLast));
-    $('#ovReloadAll', el).addEventListener('click', () => reloadApp('all'));
-    $('#ovApps', el).addEventListener('click', (e) => { const b = e.target.closest('[data-reload]'); if (b) reloadApp(b.dataset.reload); });
     $('#volCtl', el).addEventListener('click', (e) => {
       const st = e.target.closest('[data-vstep]');
       const lv = e.target.closest('[data-vlevel]');
@@ -284,8 +276,8 @@ SEC.overview = {
     });
   },
   async load() {
+    OV.voice = await api('GET', '/api/admin/fish/current').catch(() => null);
     await SEC.overview.tick();
-    if (!OV.lastLoaded) { OV.lastLoaded = true; await loadLast(); }
   },
   async tick() {
     const [o, v] = await Promise.all([api('GET', '/api/panel/overview'), api('GET', '/api/panel/volume').catch(() => null)]);
@@ -296,15 +288,8 @@ SEC.overview = {
       row('Robot', o.device ? 'Connected to this server.' : 'Not connected to this server.', pill(o.device ? 'Connected' : 'Not connected', o.device ? 'ok' : 'bad')),
       row('Server', 'Time since the server last started.', val(`up ${mins(o.uptime_min || 0)}`)),
       row('Cost today', `Estimate${costMore ? `: ${esc(costMore)}` : ''}. The Claude Console has the exact bill.`, val(costMain)),
-      row('Voice', 'What Notch sounds like.', val(o.voice)),
-      row('Hearing', 'Speech-to-text service and mode.', val(o.stt)),
-      row('Voice detector', 'Tells speech from silence.', val(o.vad || '—')),
-      row('Brain', 'The model that answers.', val(o.brain)),
+      row('Voice', 'Fish Audio. Change it on the Voice page.', val((OV.voice && OV.voice.title) || '—')),
     ].join('');
-    $('#ovApps').innerHTML = (o.apps || []).map((a) => row(esc(a.name),
-      `${a.ready ? `<span class="ok-t">${a.tools.length} tools</span>` : '<span class="bad-t">Offline</span>'}${a.error ? ` · <span class="err mono">${esc(a.error)}</span>` : ''}
-       ${a.tools.length ? `<div class="tools-line">${a.tools.map((t) => esc(t.split('__').pop())).join(', ')}</div>` : ''}`,
-      a.name.includes('(computer:') ? '' : `<button class="btn small" data-reload="${esc(a.name)}">Reload tools</button>`)).join('') || emptyRow('No apps connected. Add one on the Apps page.');
     $('#ovErrs').innerHTML = (o.errors || []).length ? o.errors.map((e) => `<div class="note mono err">${esc(`${e.time}  ${e.text}`)}</div>`).join('') : emptyRow('None');
     if (v) drawVol(v);
   },
@@ -326,16 +311,6 @@ async function say() {
   const t = $('#sayText').value.trim();
   if (!t) return;
   await run(async () => { await api('POST', '/api/panel/say', { text: t }); $('#sayText').value = ''; toast('Notch is saying it'); });
-}
-async function loadLast() {
-  for (const [id, w] of [['aRaw', 'raw'], ['aClean', 'clean']]) {
-    const a = $(`#${id}`);
-    try {
-      const u = await blobUrl(`/api/panel/last/${w}.wav?t=${Date.now()}`);
-      if (a.src.startsWith('blob:')) URL.revokeObjectURL(a.src);
-      a.src = u;
-    } catch (e) { if (e === LOCKED) throw e; a.title = 'Nothing recorded yet'; }
-  }
 }
 async function reloadApp(name) {
   await run(async () => {
@@ -458,12 +433,21 @@ async function showJob(id) {
 
 // ---------------- Settings ----------------
 
-const SET = { fields: {}, dirty: false };
+const SET = { fields: {}, dirty: false, advanced: store.get('adminAdvanced', false) };
+// Notch speaks with Fish Audio (fixed): the Inworld knobs and the voice service choice are gone; the voice itself and
+// how it sounds are on the Voice page. Rarely touched tuning knobs only show with "Show advanced settings".
+const SET_GONE = new Set(['tts_provider', 'voice', 'voice_model', 'temperature', 'fish_voice', 'fish_model_custom',
+  'fish_model', 'fish_latency', 'fish_prebuffer_ms', 'speed', 'expressive', 'volume_db', 'robot_muted']);
+const SET_ADVANCED = new Set(['welcome_after_bye_min', 'welcome_back_hours', 'effort', 'keep_warm', 'stt_provider', 'noise_suppress',
+  'noise_keep', 'dereverb', 'clarity_db', 'level_target_db', 'hpf_hz', 'lpf_hz', 'gate', 'early_stt', 'turn_max_s', 'live_first_s',
+  'join_within_s', 'follow_level_db', 'follow_max_s', 'wake_hits', 'wake_sure', 'echo_tail_ms', 'wake_verify', 'wake_preroll',
+  'wake_min_db', 'voice_id_auto_best', 'voice_id_auto_medium', 'voice_id_stream', 'farm_poll_s', 'live_end_ms']);
 const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-');
 SEC.settings = {
   title: 'Settings',
-  html: () => `<h1>Settings</h1><p class="lead">Saved settings apply straight away (no restart) and are kept in data/settings.json. Voice and volume can also be changed by talking to Notch: “change your voice to Dennis”, “louder”.</p>
+  html: () => `<h1>Settings</h1><p class="lead">Changes apply straight away, no restart. The voice is on the Voice page.</p>
     <div class="jumps" id="setJumps"></div><div id="setForm"><div class="group">${loadingRow()}</div></div>
+    ${group('', [row('Show advanced settings', 'Fine-tuning for the microphone, wake word and timing. Rarely needed.', sw('setAdv', SET.advanced))])}
     <div class="savebar"><button class="btn primary" id="setSave">Save</button><button class="btn" id="setUndo">Undo changes</button><span class="msg-t" id="setMsg"></span></div>`,
   bind(el) {
     $('#setForm', el).addEventListener('input', () => { SET.dirty = true; $('#setMsg').textContent = 'Not saved yet'; });
@@ -471,29 +455,25 @@ SEC.settings = {
     $('#setJumps', el).addEventListener('click', (e) => { const b = e.target.closest('[data-jump]'); if (b) { const g = document.getElementById(b.dataset.jump); if (g) g.scrollIntoView({ behavior: 'smooth', block: 'start' }); } });
     $('#setSave', el).addEventListener('click', () => run(saveSettings));
     $('#setUndo', el).addEventListener('click', () => { SET.dirty = false; run(SEC.settings.load); });
+    $('#setAdv', el).addEventListener('change', (e) => { SET.advanced = e.target.checked; store.set('adminAdvanced', SET.advanced); SET.dirty = false; run(SEC.settings.load); });
   },
   async load() {
     if (SET.dirty) return;
-    const [s, v] = await Promise.all([api('GET', '/api/panel/settings'), api('GET', '/api/panel/voices').catch(() => ({ voices: [] }))]);
-    SET.fields = s.settings;
+    const s = await api('GET', '/api/panel/settings');
+    SET.fields = Object.fromEntries(Object.entries(s.settings).filter(([k]) => !SET_GONE.has(k) && (SET.advanced || !SET_ADVANCED.has(k))));
     const groups = {};
-    for (const [k, f] of Object.entries(SET.fields)) (groups[f.group || 'Other'] = groups[f.group || 'Other'] || []).push([k, f]);
+    for (const [k, f] of Object.entries(SET.fields)) (groups[f.group || 'Alerts'] = groups[f.group || 'Alerts'] || []).push([k, f]);
     $('#setJumps').innerHTML = Object.keys(groups).map((g) => `<button class="chip" data-jump="g-${slug(g)}">${esc(g)}</button>`).join('');
-    $('#setForm').innerHTML = Object.entries(groups).map(([g, list]) => `<div class="group-title" id="g-${slug(g)}">${esc(g)}</div><div class="group">${list.map(([k, f]) => settingRow(k, f, v.voices || [])).join('')}</div>`).join('');
+    $('#setForm').innerHTML = Object.entries(groups).map(([g, list]) => `<div class="group-title" id="g-${slug(g)}">${esc(g)}</div><div class="group">${list.map(([k, f]) => settingRow(k, f)).join('')}</div>`).join('');
     $('#setMsg').textContent = '';
   },
 };
-function settingRow(k, f, voiceList) {
+function settingRow(k, f) {
   const opts = (list, value) => {
     const all = list.includes(value) || value == null || value === '' ? list : [value, ...list];
     return all.map((c) => `<option value="${esc(c)}"${String(c) === String(value) ? ' selected' : ''}>${esc(c)}</option>`).join('');
   };
-  const name = `<span class="mono">${esc(k)}</span>`;
-  if (k === 'voice' && voiceList.length) {
-    const ids = voiceList.map((x) => x.id);
-    const all = ids.includes(f.value) || !f.value ? voiceList : [{ id: f.value, desc: '' }, ...voiceList];
-    return row(esc(f.label), `${name} · previews on the Voice page`, `<select data-k="${k}">${all.map((x) => `<option value="${esc(x.id)}" title="${esc(x.desc)}"${x.id === f.value ? ' selected' : ''}>${esc(x.id)}</option>`).join('')}</select>`);
-  }
+  const name = SET.advanced ? `<span class="mono">${esc(k)}</span>` : '';
   if (f.choices) return row(esc(f.label), name, `<select data-k="${k}">${opts(f.choices, f.value)}</select>`);
   if (f.type === 'bool') return row(esc(f.label), name, `<label class="switch"><input type="checkbox" data-k="${k}"${f.value ? ' checked' : ''}><span></span></label>`);
   if (k === 'vocab') return `<div class="row stack"><div class="grow"><div>${esc(f.label)}</div><div class="sub">${name} · comma separated; the right spelling first, what it hears in brackets.</div></div><textarea data-k="${k}" class="small" spellcheck="false" placeholder="Kokoon (cocoon, cucumber), KL-P01, Anurag">${esc(f.value)}</textarea></div>`;
@@ -522,85 +502,162 @@ async function saveSettings() {
   }
 }
 
-// ---------------- Voice ----------------
+// ---------------- Voice (Fish Audio) ----------------
 
-const VO = { voices: [], current: '', gender: '' };
+const LANGS = [['en', 'English'], ['hi', 'Hindi'], ['es', 'Spanish'], ['fr', 'French'], ['de', 'German'], ['ja', 'Japanese'],
+  ['zh', 'Chinese'], ['ar', 'Arabic'], ['pt', 'Portuguese'], ['ru', 'Russian']];
+const FV = { query: '', gender: '', lang: 'en', page: 1, items: [], mine: [], more: false, current: null, covers: {}, playing: '', seq: 0, settings: {} };
+const fmtN = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n || 0));
 SEC.voice = {
   title: 'Voice',
-  html: () => `<h1>Voice</h1><p class="lead">How Notch sounds. Preview plays in this browser and changes nothing; Use switches Notch's voice straight away.</p>
-    ${group('', [
-    row('Voice type', '', '<div class="seg" id="fGender"><button data-v="" class="on">Any</button><button data-v="male">Male</button><button data-v="female">Female</button></div>'),
-    row('Accent', '', '<select id="fAccent"><option value="">Any</option></select>'),
-    row('Model', 'Saved as soon as you change it.', '<select id="fModel"><option value="inworld-tts-2-flash">TTS-2 Flash (fastest)</option><option value="inworld-tts-2">TTS-2 (most expressive)</option></select>'),
-    row('Speed', 'Saved when you let go.', '<div class="ctl"><input type="range" id="fSpeed" min="0.7" max="1.5" step="0.05"><span class="val" id="fSpeedV"></span></div>'),
-    row('Preview sentence', 'Optional. Empty = “Hi, I\'m Notch…”.', '<input type="text" id="pvText" class="mid" maxlength="200" placeholder="e.g. Ooh nice, fifty prints done!">'),
-    row('All English voices', 'Not just the favourites.', sw('allVoices', false)),
+  wide: true,
+  html: () => `<h1>Voice</h1><p class="lead">Notch speaks with Fish Audio. Browse the voice library, play a sample, and Use the one you like. It switches straight away.</p>
+    <div class="group-title">In use</div><div class="group" id="fvNow">${loadingRow()}</div>
+    ${group('How it sounds', [
+    row('Fish model', 'Better models sound more natural; the free one is slower and has limits.', '<select id="fvModel"></select>'),
+    row('Speaking speed', 'Saved when you let go.', '<div class="ctl"><input type="range" id="fvSpeed" min="0.7" max="1.5" step="0.05"><span class="val" id="fvSpeedV"></span></div>'),
+    row('Emotion in the voice', 'Lets Notch sound excited, sad, laughing… (Fish reads the cues).', sw('fvExpr', false)),
+    row('Try a sentence', 'Type something, then press Try on any voice to hear it say it. Each try costs a little Fish credit.', '<input type="text" id="fvText" class="mid" maxlength="200" placeholder="e.g. Boss, KL-P05 finished its print!">'),
   ])}
-    <div class="group-title" id="vCount">Voices</div><div class="group" id="voiceList">${loadingRow()}</div>`,
+    <div class="fvbar"><input type="search" id="fvQuery" placeholder="Search voices: narrator, calm, British, deep…" autocomplete="off">
+      <div class="seg" id="fvGender"><button data-v="" class="on">All</button><button data-v="female">Female</button><button data-v="male">Male</button></div>
+      <select id="fvLang">${LANGS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></div>
+    <div id="fvMine"></div>
+    <div class="group-title" id="fvCount">Fish Audio library</div>
+    <div class="fvgrid" id="fvGrid"></div>
+    <div class="fvmore"><button class="btn" id="fvMore" hidden>Show more voices</button></div>`,
   bind(el) {
-    $('#fGender', el).addEventListener('click', (e) => {
+    let t = null;
+    $('#fvQuery', el).addEventListener('input', (e) => { clearTimeout(t); t = setTimeout(() => { FV.query = e.target.value.trim(); run(() => fvLoad(1)); }, 400); });
+    $('#fvGender', el).addEventListener('click', (e) => {
       const b = e.target.closest('button');
       if (!b) return;
-      VO.gender = b.dataset.v;
-      $$('#fGender button').forEach((x) => x.classList.toggle('on', x === b));
-      showVoices();
+      FV.gender = b.dataset.v;
+      $$('#fvGender button').forEach((x) => x.classList.toggle('on', x === b));
+      run(() => fvLoad(1));
     });
-    $('#fAccent', el).addEventListener('change', showVoices);
-    $('#allVoices', el).addEventListener('change', () => run(SEC.voice.load));
-    $('#fModel', el).addEventListener('change', (e) => setVoiceOpt('voice_model', e.target.value));
-    $('#fSpeed', el).addEventListener('input', (e) => { $('#fSpeedV').textContent = `${(+e.target.value).toFixed(2)}×`; });
-    $('#fSpeed', el).addEventListener('change', (e) => setVoiceOpt('speed', e.target.value));
-    $('#voiceList', el).addEventListener('click', async (e) => {
-      const pv = e.target.closest('[data-pv]');
-      const use = e.target.closest('[data-use]');
-      if (pv) {
-        pv.disabled = true;
-        pv.textContent = 'Loading…';
-        try {
-          playUrl(await blobUrl(`/api/panel/voices/preview?voice=${encodeURIComponent(pv.dataset.pv)}&text=${encodeURIComponent($('#pvText').value)}`));
-        } catch (err) { if (err !== LOCKED) alertBox('Preview failed', err.message); }
-        pv.disabled = false;
-        pv.textContent = 'Preview';
+    $('#fvLang', el).addEventListener('change', (e) => { FV.lang = e.target.value; run(() => fvLoad(1)); });
+    $('#fvMore', el).addEventListener('click', () => run(() => fvLoad(FV.page + 1)));
+    $('#fvModel', el).addEventListener('change', (e) => fvSave({ fish_model: e.target.value }));
+    $('#fvSpeed', el).addEventListener('input', (e) => { $('#fvSpeedV').textContent = `${(+e.target.value).toFixed(2)}×`; });
+    $('#fvSpeed', el).addEventListener('change', (e) => fvSave({ speed: e.target.value }));
+    $('#fvExpr', el).addEventListener('change', (e) => fvSave({ expressive: e.target.checked }));
+    el.addEventListener('click', (e) => {
+      const p = e.target.closest('[data-fvplay]');
+      const tr = e.target.closest('[data-fvtry]');
+      const u = e.target.closest('[data-fvuse]');
+      if (p) fvPlay(p.dataset.fvplay, p, `/api/admin/fish/sample/${encodeURIComponent(p.dataset.fvplay)}`);
+      if (tr) {
+        const text = $('#fvText').value.trim();
+        if (!text) { toast('Type a sentence first (under “How it sounds”).'); $('#fvText').focus(); return; }
+        fvPlay(`try:${tr.dataset.fvtry}`, tr, `/api/panel/voices/preview?voice=${encodeURIComponent(tr.dataset.fvtry)}&text=${encodeURIComponent(text)}`);
       }
-      if (use) {
-        await run(async () => {
-          const r = await api('POST', '/api/panel/settings', { voice: use.dataset.use });
-          if (!r.ok) { alertBox('Not saved', r.error || ''); return; }
-          VO.current = use.dataset.use;
-          showVoices();
-          toast(`Notch now speaks as ${use.dataset.use}`);
-        });
-      }
+      if (u) run(() => fvUse(u.dataset.fvuse, u));
     });
   },
+  leave() { fvStop(); },
   async load() {
-    const all = $('#allVoices').checked ? 1 : 0;
-    const [v, st] = await Promise.all([api('GET', `/api/panel/voices?all=${all}`), api('GET', '/api/panel/settings')]);
-    VO.voices = v.voices || [];
-    VO.current = v.current;
-    const accents = [...new Set(VO.voices.map((x) => x.accent || 'Not stated'))].sort();
-    const keep = $('#fAccent').value;
-    $('#fAccent').innerHTML = `<option value="">Any</option>${accents.map((a) => `<option${a === keep ? ' selected' : ''}>${esc(a)}</option>`).join('')}`;
-    if (st.settings.voice_model) $('#fModel').value = st.settings.voice_model.value;
-    if (st.settings.speed) { $('#fSpeed').value = st.settings.speed.value; $('#fSpeedV').textContent = `${(+st.settings.speed.value).toFixed(2)}×`; }
-    showVoices();
+    const st = await api('GET', '/api/panel/settings');
+    FV.settings = st.settings;
+    const m = st.settings.fish_model;
+    if (m) $('#fvModel').innerHTML = (m.choices || []).map((c) => `<option${c === m.value ? ' selected' : ''}>${esc(c)}</option>`).join('');
+    if (st.settings.speed) { $('#fvSpeed').value = st.settings.speed.value; $('#fvSpeedV').textContent = `${(+st.settings.speed.value).toFixed(2)}×`; }
+    if (st.settings.expressive) $('#fvExpr').checked = !!st.settings.expressive.value;
+    await fvLoad(1);
   },
 };
-function showVoices() {
-  const g = VO.gender;
-  const a = $('#fAccent').value;
-  const list = VO.voices.filter((x) => (!g || x.gender === g) && (!a || (x.accent || 'Not stated') === a));
-  $('#vCount').textContent = `Voices · ${list.length} of ${VO.voices.length}`;
-  $('#voiceList').innerHTML = list.map((x) => row(`${esc(x.id)}${x.id === VO.current ? ` ${pill('In use', 'ok')}` : ''}`,
-    `${esc([x.gender, x.accent !== 'Not stated' ? x.accent : '', x.age].filter(Boolean).join(' · '))}${x.desc ? `<br>${esc(x.desc)}` : ''}`,
-    `<div class="ctl"><button class="btn small" data-pv="${esc(x.id)}">Preview</button>${x.id === VO.current ? '' : `<button class="btn small primary" data-use="${esc(x.id)}">Use</button>`}</div>`)).join('')
-    || emptyRow('No voices match. Turn on “All English voices” or loosen the filters.');
-}
-async function setVoiceOpt(key, value) {
+async function fvSave(changes) {
   await run(async () => {
-    const r = await api('POST', '/api/panel/settings', { [key]: value });
+    const r = await api('POST', '/api/panel/settings', changes);
     if (!r.ok) alertBox('Not saved', r.error || ''); else toast('Saved');
   });
+}
+function fvCard(v, big = false) {
+  const cur = FV.current && v.id === FV.current.id;
+  const tags = v.tags.filter((x) => x !== v.gender).slice(0, 3);
+  const lead = [v.gender, ...tags].filter(Boolean);
+  return `<div class="fvcard${cur ? ' cur' : ''}${big ? ' big' : ''}">
+    <div class="fvcover" data-cover="${esc(v.id)}"><span>${esc((v.title || '?').trim().charAt(0).toUpperCase())}</span></div>
+    <div class="fvbody"><div class="fvtitle" title="${esc(v.title)}">${esc(v.title)}</div>
+      <div class="fvtags">${lead.map((x) => `<span class="fvtag">${esc(x)}</span>`).join('')}</div>
+      ${v.description ? `<div class="fvdesc">${esc(v.description)}</div>` : ''}
+      ${v.mine ? '<div class="fvmeta">Your voice</div>' : v.likes || v.uses ? `<div class="fvmeta">♥ ${fmtN(v.likes)} · ${fmtN(v.uses)} uses</div>` : ''}
+      <div class="fvbtns"><button class="btn small" data-fvplay="${esc(v.id)}" ${v.has_sample || big ? '' : 'disabled'}>▶ Sample</button>
+        <button class="btn small" data-fvtry="${esc(v.id)}">Try</button>
+        ${cur ? pill('In use', 'ok') : `<button class="btn small primary" data-fvuse="${esc(v.id)}">Use</button>`}</div></div></div>`;
+}
+async function fvLoad(page) {
+  const seq = ++FV.seq;
+  if (page === 1) { $('#fvGrid').innerHTML = `<div class="group">${loadingRow()}</div>`; $('#fvMore').hidden = true; }
+  const q = new URLSearchParams({ query: FV.query, gender: FV.gender, lang: FV.lang, page });
+  const d = await api('GET', `/api/admin/fish/voices?${q}`);
+  if (seq !== FV.seq) return;                                  // a newer search won
+  if (d.error) { $('#fvGrid').innerHTML = `<div class="group">${emptyRow(esc(d.error))}</div>`; return; }
+  FV.current = d.current || FV.current;
+  FV.page = page;
+  FV.more = !!d.has_more;
+  FV.items = page === 1 ? d.items : [...FV.items, ...d.items.filter((x) => !FV.items.some((y) => y.id === x.id))];
+  if (page === 1) FV.mine = d.mine || [];
+  fvDraw();
+}
+async function fvDrawNow() {
+  const c = FV.current;
+  if (!c || !c.id) { $('#fvNow').innerHTML = emptyRow('No Fish voice set yet: pick one below.'); return; }
+  let v = [...FV.mine, ...FV.items].find((x) => x.id === c.id);
+  if (!v) v = { id: c.id, title: c.title || c.id, tags: [], gender: '', description: '', likes: 0, uses: 0, has_sample: true, mine: false };
+  $('#fvNow').innerHTML = `<div class="fvnow">${fvCard(v, true)}</div>`;
+}
+function fvDraw() {
+  fvDrawNow();
+  $('#fvMine').innerHTML = FV.mine.length ? `<div class="group-title">Your voices</div><div class="fvgrid">${FV.mine.map((v) => fvCard(v)).join('')}</div>` : '';
+  $('#fvCount').textContent = `Fish Audio library${FV.query ? ` · “${FV.query}”` : ''}`;
+  $('#fvGrid').innerHTML = FV.items.map((v) => fvCard(v)).join('') || `<div class="group">${emptyRow('No voices found. Try other words or another language.')}</div>`;
+  $('#fvMore').hidden = !FV.more;
+  fvCovers();
+}
+async function fvCovers() {
+  const want = $$('#sec-voice [data-cover]').filter((el) => !el.classList.contains('has'));
+  const load = async (el) => {
+    const id = el.dataset.cover;
+    if (FV.covers[id] === undefined) {
+      FV.covers[id] = null;
+      try { FV.covers[id] = await blobUrl(`/api/admin/fish/cover/${encodeURIComponent(id)}`); } catch { FV.covers[id] = ''; }
+    }
+    if (FV.covers[id]) $$(`#sec-voice [data-cover="${id}"]`).forEach((x) => { x.classList.add('has'); x.style.backgroundImage = `url("${FV.covers[id]}")`; });
+  };
+  for (let i = 0; i < want.length; i += 6) await Promise.all(want.slice(i, i + 6).map(load));
+}
+function fvStop() {
+  if (AUDIO) AUDIO.pause();
+  FV.playing = '';
+  $$('#sec-voice [data-fvplay], #sec-voice [data-fvtry]').forEach((b) => { b.textContent = b.dataset.fvplay ? '▶ Sample' : 'Try'; b.disabled = b.dataset.fvplay ? b.disabled : false; });
+}
+async function fvPlay(key, btn, path) {
+  if (FV.playing === key) { fvStop(); return; }
+  fvStop();
+  FV.playing = key;
+  const label = btn.textContent;
+  btn.textContent = '…';
+  try {
+    const url = await blobUrl(path);
+    if (FV.playing !== key) return;
+    playUrl(url);
+    btn.textContent = '■ Stop';
+    AUDIO.onended = () => { if (FV.playing === key) fvStop(); };
+  } catch (e) {
+    FV.playing = '';
+    btn.textContent = label;
+    if (e !== LOCKED) alertBox('Can\'t play that', e.message);
+  }
+}
+async function fvUse(id, btn) {
+  btn.disabled = true;
+  btn.textContent = '…';
+  const r = await api('POST', '/api/admin/fish/use', { id });
+  FV.current = r.current;
+  toast(`Notch's voice is now ${r.current.title}`);
+  fvDraw();
+  if (OV) OV.voice = r.current;
 }
 
 // ---------------- Apps (MCP servers) ----------------
@@ -914,189 +971,6 @@ async function vidReview(action, ids) {
   const r = await api('POST', '/api/voiceid/review', { action, ids: list });
   toast(`${action === 'keep' ? 'Kept' : 'Removed'} ${r.changed ?? ''}`.trim());
   await SEC.voiceid.load();
-}
-
-// ---------------- Recordings ----------------
-
-SEC.recordings = {
-  title: 'Recordings',
-  html: () => `<h1>Recordings</h1><p class="lead">The last things you said (newest first): what the mic sent, and what speech-to-text got after clean-up.</p>
-    <div class="group-title hrow"><span>Newest first</span><button class="link" id="recRefresh">Refresh</button></div>
-    <div class="group" id="recList">${loadingRow()}</div>`,
-  bind(el) {
-    $('#recRefresh', el).addEventListener('click', () => run(SEC.recordings.load));
-    $('#recList', el).addEventListener('click', (e) => { const b = e.target.closest('[data-play]'); if (b) playPath(b.dataset.play, 'Recording not found.'); });
-  },
-  async load() {
-    const d = await api('GET', '/api/panel/recordings');
-    $('#recList').innerHTML = (d.items || []).map((r) => row(esc(r.text || '(nothing heard)'),
-      `${esc(`${r.date} ${r.time}`)} · ${esc(r.seconds)} s${r.note ? ` · ${esc(r.note)}` : ''}`,
-      `<div class="ctl"><button class="btn small" data-play="/api/panel/recordings/${encodeURIComponent(r.id)}/raw.wav">▶ What the mic sent</button>
-        <button class="btn small" data-play="/api/panel/recordings/${encodeURIComponent(r.id)}/clean.wav">▶ After clean-up</button></div>`)).join('')
-      || emptyRow('Nothing yet. Talk to Notch and refresh.');
-  },
-};
-
-// ---------------- Audio lab ----------------
-
-const LAB_KNOBS = [
-  { k: 'hpf', label: 'Cut rumble below (Hz)', min: 0, max: 300, step: 10, help: 'fans, desk thumps; 0 = off' },
-  { k: 'lpf', label: 'Cut hiss above (Hz)', min: 0, max: 8000, step: 250, help: '0 = off' },
-  { k: 'gate', label: 'Silence quiet parts', min: 0, max: 0.2, step: 0.01, help: '0 = off; can chop soft words' },
-  { k: 'noise', label: 'Noise removal', options: ['off', 'rnnoise', 'deepfilter'] },
-  { k: 'keep', label: 'Original kept after noise removal', min: 0, max: 0.5, step: 0.05, help: 'more = more natural, less clean' },
-  { k: 'dereverb', label: 'Room echo removal', options: ['off', 'light', 'strong'] },
-  { k: 'clarity', label: 'Consonant boost (dB)', min: 0, max: 12, step: 1, help: 'clearer t/k/s' },
-  { k: 'level', label: 'Voice loudness after clean-up (dBFS)', min: -30, max: -6, step: 1, help: '-14 = loud, -20 = the old level' },
-];
-const LAB = { params: {}, res: null, audio: {}, playing: null, timer: null, ready: false };
-SEC.lab = {
-  title: 'Audio lab',
-  wide: true,
-  html: () => `<h1>Audio lab</h1><p class="lead">Tune the clean-up on a real recording. Talk to Notch (or hold the button and say a test sentence), then pick that recording here.
-      Every change re-processes it instantly; play it, compare the numbers, or transcribe both. “Apply to Notch” saves the knobs.</p>
-    ${group('Recording', ['<div class="row"><select id="labRec" class="flexsel"></select><button class="btn" id="labRecs">Newest recordings</button></div>'])}
-    <div class="group-title">Knobs</div><div class="group"><div id="labKnobs"></div>
-      ${row('Settings', '<span id="labMsg">“Current Notch settings” resets the knobs; “Apply to Notch” saves them.</span>', '<div class="ctl"><button class="btn" id="labReset">Current Notch settings</button><button class="btn primary" id="labApply">Apply to Notch</button></div>')}</div>
-    <div class="group-title">Result</div><div class="group">
-      <div class="row"><div class="grow ctl left"><button class="btn" id="labPlayRaw">▶ Mic (raw)</button><button class="btn primary" id="labPlayOut">▶ Processed</button>
-        <button class="btn" id="labAB">⇄ A/B while playing</button><button class="btn" id="labStop" title="Stop" aria-label="Stop">■</button></div><span class="sub" id="labTime"></span></div>
-      <div class="row stack"><canvas class="cv" id="labCanvas" height="150"></canvas>
-        <div class="legend"><span>loudness over time:</span><span><i class="l-a"></i>mic</span><span><i class="l-b"></i>processed</span></div></div>
-      <div class="tscroll"><table class="tbl" id="labTable"></table></div>
-      ${row('Transcribe both', '<span id="labSttMsg">Sends the mic and the processed version to speech-to-text.</span>', '<button class="btn" id="labTranscribe">Transcribe both</button>')}
-      <div id="labStt"></div></div>`,
-  bind(el) {
-    $('#labKnobs', el).innerHTML = LAB_KNOBS.map((o) => row(esc(o.label), o.help ? esc(o.help) : '', o.options
-      ? `<select id="lk_${o.k}">${o.options.map((x) => `<option>${x}</option>`).join('')}</select>`
-      : `<div class="ctl"><input type="range" id="lk_${o.k}" min="${o.min}" max="${o.max}" step="${o.step}"><span class="val" id="lv_${o.k}"></span></div>`)).join('');
-    for (const o of LAB_KNOBS) {
-      const inp = $(`#lk_${o.k}`, el);
-      const on = () => { LAB.params[o.k] = o.options ? inp.value : +inp.value; labShowVals(); clearTimeout(LAB.timer); LAB.timer = setTimeout(() => run(labRun), 350); };
-      inp.addEventListener('input', on);
-      inp.addEventListener('change', on);
-    }
-    $('#labRec', el).addEventListener('change', () => run(labRun));
-    $('#labRecs', el).addEventListener('click', () => run(labLoadRecs));
-    $('#labReset', el).addEventListener('click', () => run(async () => { LAB.params = await api('GET', '/api/lab/defaults'); labShowVals(); await labRun(); }));
-    $('#labApply', el).addEventListener('click', () => run(async () => {
-      const r = await api('POST', '/api/lab/apply', { params: LAB.params });
-      $('#labMsg').innerHTML = r.ok ? '<span class="ok-t">Saved. Notch uses these from the next thing you say.</span>' : `<span class="bad-t">${esc(r.error)}</span>`;
-      if (r.ok) toast('Applied to Notch');
-    }));
-    $('#labPlayRaw', el).addEventListener('click', () => labPlay('raw'));
-    $('#labPlayOut', el).addEventListener('click', () => labPlay('out'));
-    $('#labAB', el).addEventListener('click', labAB);
-    $('#labStop', el).addEventListener('click', labStop);
-    $('#labTranscribe', el).addEventListener('click', () => run(labTranscribe));
-  },
-  async load() {
-    if (!LAB.ready) { LAB.ready = true; LAB.params = await api('GET', '/api/lab/defaults'); labShowVals(); }
-    await labLoadRecs();
-  },
-  redraw: () => labDraw(),
-  leave: () => labStop(),
-};
-function labShowVals() {
-  for (const o of LAB_KNOBS) {
-    const v = LAB.params[o.k];
-    if (v === undefined) continue;
-    $(`#lk_${o.k}`).value = v;
-    const lv = $(`#lv_${o.k}`);
-    if (lv) lv.textContent = v;
-  }
-}
-async function labLoadRecs() {
-  const d = await api('GET', '/api/panel/recordings');
-  const keep = $('#labRec').value;
-  $('#labRec').innerHTML = (d.items || []).map((r) => `<option value="${esc(r.id)}"${r.id === keep ? ' selected' : ''}>${esc(`${r.time} · ${r.seconds}s · ${r.text || '(nothing heard)'}`)}</option>`).join('')
-    || '<option value="">No recordings yet: talk to Notch first</option>';
-  await labRun();
-}
-function b64Url(b64) {
-  const bin = atob(b64);
-  const u8 = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
-  return URL.createObjectURL(new Blob([u8], { type: 'audio/wav' }));
-}
-async function labRun() {
-  const rid = $('#labRec').value;
-  if (!rid) return;
-  $('#labTime').textContent = 'processing…';
-  const r = await api('POST', '/api/lab/process', { rid, params: LAB.params });
-  if (!r.ok) { $('#labTime').textContent = r.error; return; }
-  LAB.res = r;
-  const wasPlaying = LAB.playing;
-  const pos = wasPlaying ? LAB.audio[wasPlaying].currentTime : 0;
-  labStop();
-  for (const w of ['raw', 'out']) {
-    if (LAB.audio[w]) URL.revokeObjectURL(LAB.audio[w].src);
-    LAB.audio[w] = new Audio(b64Url(r[`${w}_wav`]));
-  }
-  $('#labTime').textContent = `took ${r.timing.filters + r.timing.cleanup} ms (filters ${r.timing.filters}, clean-up ${r.timing.cleanup})`;
-  const line = (name, key, unit, better) => {
-    const a = r.raw[key];
-    const b = r.out[key];
-    const diff = b - a;
-    const good = better === 'up' ? diff > 0.5 : better === 'down' ? diff < -0.5 : false;
-    return `<tr><td class="dim">${name}</td><td>${esc(a)}${unit}</td><td><b class="${good ? 'ok-t' : ''}">${esc(b)}${unit}</b></td></tr>`;
-  };
-  $('#labTable').innerHTML = `<tr><th></th><th>Mic</th><th>Processed</th></tr>${line('Background noise', 'noise_db', ' dB', 'down')}${line('Voice level', 'voice_db', ' dB', '')}
-    ${line('Voice above noise', 'gap_db', ' dB', 'up')}${line('Consonant range (1–3 kHz vs 300–1000 Hz)', 'highs_db', ' dB', 'up')}
-    ${line('Loudest point', 'peak_db', ' dBFS', '')}${line('Clipped samples', 'clipped', '', 'down')}`;
-  labDraw();
-  if (wasPlaying) { LAB.audio[wasPlaying].currentTime = pos; labPlay(wasPlaying, true); }
-}
-function labDraw() {
-  const c = $('#labCanvas');
-  if (!c || !c.clientWidth || !LAB.res) return;
-  c.width = c.clientWidth;
-  c.height = c.clientHeight;
-  const g = c.getContext('2d');
-  g.clearRect(0, 0, c.width, c.height);
-  g.font = `11px ${cssVar('--sans') || 'sans-serif'}`;
-  const line = (env, color) => {
-    g.strokeStyle = color; g.lineWidth = 1.5; g.beginPath();
-    env.forEach((v, i) => { const x = (i / Math.max(1, env.length - 1)) * c.width; const y = c.height - ((v + 80) / 80) * c.height; if (i) g.lineTo(x, y); else g.moveTo(x, y); });
-    g.stroke();
-  };
-  for (const db of [-60, -40, -20]) {
-    const y = c.height - ((db + 80) / 80) * c.height;
-    g.fillStyle = cssVar('--line'); g.fillRect(0, y, c.width, 1);
-    g.fillStyle = cssVar('--ink3'); g.fillText(`${db} dB`, 6, y - 3);
-  }
-  line(LAB.res.raw.envelope, cssVar('--ink3'));
-  line(LAB.res.out.envelope, cssVar('--accent'));
-}
-function labPlay(w, keep) {
-  if (!LAB.res) return;
-  if (!keep) labStop();
-  if (AUDIO) AUDIO.pause();
-  LAB.playing = w;
-  if (!keep) LAB.audio[w].currentTime = 0;
-  LAB.audio[w].play().catch(() => {});
-  LAB.audio[w].onended = () => { LAB.playing = null; };
-}
-function labStop() { for (const w of ['raw', 'out']) if (LAB.audio[w]) LAB.audio[w].pause(); LAB.playing = null; }
-function labAB() {
-  if (!LAB.playing) { labPlay('raw'); return; }
-  const from = LAB.playing;
-  const to = from === 'raw' ? 'out' : 'raw';
-  const t = LAB.audio[from].currentTime;
-  LAB.audio[from].pause();
-  LAB.audio[to].currentTime = t;
-  LAB.playing = to;
-  LAB.audio[to].play().catch(() => {});
-  $('#labTime').textContent = `now playing: ${to === 'raw' ? 'mic' : 'processed'}`;
-}
-async function labTranscribe() {
-  const rid = $('#labRec').value;
-  if (!rid) return;
-  $('#labSttMsg').textContent = 'Sending both to speech-to-text…';
-  const r = await api('POST', '/api/lab/transcribe', { rid, params: LAB.params });
-  $('#labSttMsg').textContent = 'Sends the mic and the processed version to speech-to-text.';
-  $('#labStt').innerHTML = r.ok ? `<div class="stt"><small>mic · ${esc(r.raw.ms)} ms</small>${esc(r.raw.text)}</div><div class="stt"><small>processed · ${esc(r.out.ms)} ms</small>${esc(r.out.text)}</div>`
-    : `<div class="note err">${esc(r.error)}</div>`;
 }
 
 // ---------------- Robots ----------------
