@@ -502,6 +502,7 @@ const RENDER = {
       '<button class="btn" id="sSignOut">Sign out</button>')])}
     ${group('', [row('Add a device', 'Shows a code for a new phone or computer. Your robot can also give you one: "Hey Notch, pair a new device".', '<button class="btn primary" id="sPair">Add a device</button>'),
       row('Set up a new Notch', 'Finds a robot nearby over Bluetooth, gives it your Wi-Fi and adds it to your account. No code.', '<button class="btn" id="sBle">Set up</button>')])}
+    <div class="group-title">Your Notch</div><div class="group" id="sRobots"><div class="row"><div class="grow sub">Loading…</div></div></div>
     <div class="group-title">Paired devices</div><div class="group" id="sDevices"><div class="row"><div class="grow sub">Loading…</div></div></div>
     ${S.web ? '' : connectGroup()}` : `<h1>Account &amp; devices</h1><p class="lead">Sign in to your Notch account. This computer joins it, and Notch can use it.</p>
     <div id="sSignBox">${signInForm('s')}</div>
@@ -680,11 +681,41 @@ function bindSettings() {
   on('waLink', async () => { waState = await notch.whatsappLink(); renderSettings(); });
   on('waImport', async () => { const r = await notch.whatsappImport(); if (r && r.error) toast(r.error); else if (r && r.ok) toast('Brought over: connecting…'); });
   if (section === 'pairing' && $('#sDevices')) loadDevicesInto($('#sDevices'));
+  if (section === 'pairing' && $('#sRobots')) loadRobotsInto($('#sRobots'));
   if (section === 'routines') bindRoutines();
   if (section === 'snippets') bindSnippets();
   if (section === 'watch') bindWatch();
   if (section === 'localapps') bindApps();
   if (section === 'files') bindFolders();
+}
+
+// the robots in this account, each with Unpair (takes it out of the account; it then shows a new claim code)
+function drawRobots(box, list) {
+  box.innerHTML = list.map((r) => row(`${esc(r.name || 'Notch')} <span class="sub" style="display:inline">· ${esc(r.serial)}</span>`,
+    r.online ? 'Online' : `Offline${r.last_seen ? ` · last seen ${new Date(r.last_seen * 1000).toLocaleDateString()}` : ''}`,
+    `<button class="btn danger small" data-unpair="${esc(r.serial)}">Unpair</button>`)).join('')
+    || row('<span class="sub">No robot in your account yet. Use "Set up a new Notch" above.</span>', '');
+  $$('[data-unpair]', box).forEach((b) => { b.onclick = () => confirmUnpair(box, b.dataset.unpair); });
+}
+
+async function loadRobotsInto(box) {
+  const r = connected() ? await notch.server({ type: 'robots' }) : null;
+  if (!r || !Array.isArray(r.robots)) { box.innerHTML = row(`<span class="sub">${esc((r && r.error) || 'Couldn\'t load your robots.')}</span>`, ''); return; }
+  home.robots = r.robots;
+  drawRobots(box, r.robots);
+}
+
+function confirmUnpair(box, serial) {
+  showModal(`<h2>Unpair ${esc(serial)}?</h2>
+    <p>This takes the robot out of your account. It stops talking to Notch and shows a new code, so it can be added to an account again (yours or someone else's).</p>
+    <div class="actions"><button class="btn" data-x>Cancel</button><button class="btn danger" id="unpairGo">Unpair</button></div>`);
+  $('#unpairGo').onclick = async () => {
+    $('#unpairGo').disabled = true;
+    const r = await notch.server({ type: 'robot_release', serial });
+    closeModal();
+    toast(r && r.error ? r.error : `${serial} unpaired`);
+    if (r && Array.isArray(r.robots)) { home.robots = r.robots; drawRobots(box, r.robots); } else loadRobotsInto(box);
+  };
 }
 
 async function loadDevicesInto(box) {

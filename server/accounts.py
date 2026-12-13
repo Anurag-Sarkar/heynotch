@@ -326,17 +326,26 @@ class SerialBody(BaseModel):
     serial: str
 
 
+async def release_robot(acc_id, serial: str, who: str = "") -> str:
+    """Take a robot out of this account (unpair it). Returns "" when done, or why not. The robot is disconnected and
+    shows a new claim code: anyone with it in hand can add it to an account again."""
+    robots = _robots()
+    r = next((r for r in robots if acc_id and r["serial"] == str(serial) and r.get("account") == acc_id), None)
+    if not r:
+        return "That Notch isn't in your account."
+    r["account"] = None
+    _save(ROBOTS_FILE, robots)
+    activity.log("session", f"robot {r['serial']} unpaired from its account" + (f" by {who}" if who else ""))
+    await _kick(r["serial"])
+    return ""
+
+
 @router.post("/api/account/release")
 async def release(body: SerialBody, request: Request):
     acc = _session_account(request)
-    robots = _robots()
-    r = next((r for r in robots if r["serial"] == body.serial and r.get("account") == acc["id"]), None)
-    if not r:
-        raise HTTPException(404, "That Notch isn't in your account.")
-    r["account"] = None
-    _save(ROBOTS_FILE, robots)
-    activity.log("session", f"robot {r['serial']} released by {acc['email']}")
-    await _kick(r["serial"])
+    why = await release_robot(acc["id"], body.serial, acc["email"])
+    if why:
+        raise HTTPException(404, why)
     return {"ok": True}
 
 

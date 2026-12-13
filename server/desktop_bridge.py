@@ -1096,11 +1096,15 @@ async def client_ws(ws: WebSocket):
                 await c.send({"type": "history", "messages": history(msg.get("limit") or 50)})
             elif kind == "pair_code":
                 await c.send({"type": "pair_code", **new_code()})
-            elif kind in ("robot_ticket", "robots"):     # Bluetooth set-up of a new robot from this app (accounts.py)
+            elif kind in ("robot_ticket", "robots", "robot_release"):   # robots in this account (accounts.py)
                 import accounts
                 dev = next((d for d in _devices() if d["id"] == c.device_id), None) if c.device_id else None
                 acc = accounts.device_account(dev) if dev else accounts.owner_id()
-                if kind == "robots":
+                if kind == "robot_release":             # unpair a robot from this account
+                    why = await accounts.release_robot(acc, str(msg.get("serial") or "")[:64], c.label or "an app")
+                    await c.send({"type": "robots", "robots": accounts.robots_of(acc),
+                                  **({"error": why} if why else {"ok": True})})
+                elif kind == "robots":
                     await c.send({"type": "robots", "robots": accounts.robots_of(acc)})
                 elif not acc:
                     await c.send({"type": "robot_ticket", "error": "Make your Notch account first (heynotch.in), then set up the robot."})

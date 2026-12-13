@@ -770,7 +770,7 @@ function setupIpc() {
     automations: 'automations', automation_save: 'automations', automation_delete: 'automations', automation_run: 'automation_result',
     robot: 'robot', conversations_search: 'conversations_search', pins: 'pins', pin: 'pins', unpin: 'pins',
     conversation_delete: 'conversation_deleted', conversation_handoff: 'handoff_result', brief: 'brief',
-    robot_ticket: 'robot_ticket', robots: 'robots' };
+    robot_ticket: 'robot_ticket', robots: 'robots', robot_release: 'robots' };
   const SLOW = { automation_run: 90000, conversation_handoff: 90000, alert_action: 60000 };
   ipcMain.handle('server', (_e, msg) => {
     const type = msg && REPLY[msg.type];
