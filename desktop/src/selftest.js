@@ -507,7 +507,10 @@ module.exports.run = async ({ app, win, settings, conn, runTool, state, pill, dr
     await pause(2500);
     const rows = await js("document.querySelectorAll('#modalCard .wrow').length");
     check('its Wi-Fi list (3 networks + Other)', rows === 4, rows);
+    await js("document.getElementById('wPass').value = 'abc'; document.querySelector('[data-peye=wPass]').click()");
+    check('the eye shows the Wi-Fi password', await js("document.getElementById('wPass').type") === 'text');
     await shot('wifi');
+    await js("document.querySelector('[data-peye=wPass]').click(); document.getElementById('wPass').value = ''");
     await js("document.querySelector('#modalCard .wrow').click(); document.getElementById('wPass').value = 'wrong'; document.getElementById('wGo').click()");
     await pause(2500);
     check('a wrong password says so and keeps the list', await js("(document.querySelector('#modalCard .werr') || {}).textContent || ''") === 'Wrong password?');
@@ -525,6 +528,18 @@ module.exports.run = async ({ app, win, settings, conn, runTool, state, pill, dr
     check('the robot signed in with the ticket and the app says ready', ready, await js("document.getElementById('modalCard').textContent.trim().slice(0, 160)"));
     await shot('ready');
     await js("document.querySelector('#modalCard [data-x]') && document.querySelector('#modalCard [data-x]').click()");
+    await js("document.querySelector('[data-view=home]').click()");
+    await pause(1500);
+    check('after set-up: no "Connect your Notch" card on Home', ready && !(await js("!!document.getElementById('robFind')")));
+    if (ready) {          // looking again with a Notch in the account: "already set up", not "none nearby"
+      await js("Object.defineProperty(navigator, 'bluetooth', { configurable: true, value: { requestDevice: async () => { const e = new Error('User cancelled the requestDevice() chooser.'); e.name = 'NotFoundError'; throw e; } } })");
+      await js('bleLook(true)');
+      let said = '';
+      for (let i = 0; i < 20 && !/already set up|No Notch/.test(said); i++) { await pause(300); said = await js("document.getElementById('modalCard').textContent"); }
+      check('looking again says it is already set up', /already set up/.test(said), said.trim().slice(0, 120));
+      await shot('already');
+      await js("document.querySelector('#modalCard [data-x]') && document.querySelector('#modalCard [data-x]').click()");
+    }
   }
 
   if (process.env.NOTCH_SNAPSHOT) {

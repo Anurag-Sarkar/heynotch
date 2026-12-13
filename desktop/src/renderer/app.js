@@ -387,6 +387,26 @@ function showModal(html) {
   $('#modalCard').innerHTML = html;
   $('#modal').hidden = false;
   $$('[data-x]', $('#modalCard')).forEach((b) => { b.onclick = closeModal; });
+  bindEyes($('#modalCard'));
+}
+
+// a password box with a show / hide button: pwField(id, attrs) ... then bindEyes(container)
+const EYE_SVG = '<svg viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const EYE_OFF_SVG = '<svg viewBox="0 0 24 24"><path d="M3 3l18 18M10.6 5.6A9.6 9.6 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-3.1 3.9M6.6 6.6C3.9 8.4 2.5 12 2.5 12S6 18.5 12 18.5a9 9 0 0 0 4.2-1M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>';
+const pwField = (id, attrs) => `<div class="pwrap"><input id="${id}" type="password" ${attrs}><button type="button" class="peye" data-peye="${id}" title="Show password" aria-label="Show password">${EYE_SVG}</button></div>`;
+function bindEyes(root) {
+  $$('[data-peye]', root).forEach((b) => {
+    b.onclick = () => {
+      const inp = document.getElementById(b.dataset.peye);
+      if (!inp) return;
+      const show = inp.type === 'password';
+      inp.type = show ? 'text' : 'password';
+      b.innerHTML = show ? EYE_OFF_SVG : EYE_SVG;
+      b.title = show ? 'Hide password' : 'Show password';
+      b.setAttribute('aria-label', b.title);
+      inp.focus();
+    };
+  });
 }
 function closeModal() { $('#modal').hidden = true; clearInterval(pairPoll); }
 $('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') closeModal(); });
@@ -1197,6 +1217,16 @@ async function bleLook(manual = false) {
     if (manual) bleSetup(); else notch.bleFound(r);
   } else if (manual) {
     const why = r && r.error ? `<br><span class="hint">${esc(r.error)}</span>` : '';
+    const mine = connected() ? await notch.server({ type: 'robots' }) : null;
+    const have = mine && Array.isArray(mine.robots) ? mine.robots : [];
+    if (mine && Array.isArray(mine.robots)) { home.robots = have; drawBleCard(); }
+    if (have.length) {
+      const on = have.find((x) => x.online) || have[0];
+      showModal(`<h2>Your Notch is already set up</h2><p><b>${esc(on.serial)}</b> is in your account${on.online ? ' and online' : ''}. A Notch that's set up doesn't show up here, only a new one (its screen says <b>Set me up in Notch app</b>).${why}</p>
+        <div class="actions"><button class="btn" data-x>OK</button><button class="btn" id="bleAgain">Look for another</button></div>`);
+      $('#bleAgain').onclick = () => bleLook(true);
+      return;
+    }
     showModal(`<h2>No Notch nearby</h2><p>Make sure it's on and close to this computer, and its screen says <b>Set me up in Notch app</b>. A Notch that's already set up doesn't show up here.${why}</p>
       <div class="actions"><button class="btn" data-x>Close</button><button class="btn primary" id="bleAgain">Look again</button></div>`);
     $('#bleAgain').onclick = () => bleLook(true);
@@ -1213,7 +1243,8 @@ function bleAuto() {
 function drawBleCard() {
   const el = $('#hble');
   if (!el) return;
-  if ((!ble.found || ble.hidden) && connected() && Array.isArray(home.robots) && !home.robots.length && !ble.laterConnect) {
+  const robotHere = S.status && (S.status.deviceOnline || (S.status.robot && S.status.robot.online));
+  if ((!ble.found || ble.hidden) && connected() && Array.isArray(home.robots) && !home.robots.length && !robotHere && !ble.laterConnect) {
     el.innerHTML = `<div class="brief pcard"><div class="bhead">Connect your Notch</div>
       <p class="sub">There's no Notch in your account yet. Turn it on and keep it close to this computer: its screen says <b>Set me up in Notch app</b>.</p>
       <div class="prow"><button class="btn primary" id="robFind">Find my Notch</button><button class="btn" id="robLater">Later</button></div></div>`;
@@ -1283,7 +1314,7 @@ function bleWifiForm(nets, error, picked = '') {
     ${error ? `<p class="werr">${esc(error)}</p>` : ''}
     <div class="wlist">${rows}<button class="wrow${sel === 'other' ? ' on' : ''}" data-i="other"><span class="grow">Other network…</span></button></div>
     <input id="wName" class="winput" placeholder="Wi-Fi name" autocomplete="off" spellcheck="false" value="${sel === 'other' ? esc(picked) : ''}"${sel === 'other' ? '' : ' hidden'}>
-    <input id="wPass" class="winput" type="password" placeholder="Wi-Fi password" autocomplete="off">
+    ${pwField('wPass', 'class="winput" placeholder="Wi-Fi password" autocomplete="off" spellcheck="false"')}
     <div class="actions"><button class="btn" data-x>Cancel</button><button class="btn primary" id="wGo">Connect</button></div>`);
   $$('.wrow', $('#modalCard')).forEach((b) => {
     b.onclick = () => {
@@ -1343,9 +1374,11 @@ async function bleDone(tk) {
   let ok = false;
   while (!ok && Date.now() < end && !$('#modal').hidden) {
     const r = await notch.server({ type: 'robots' });
+    if (r && Array.isArray(r.robots)) home.robots = r.robots;    // Home's cards follow (no "Connect your Notch" now)
     ok = !!(r && Array.isArray(r.robots) && r.robots.some((x) => x.serial === ble.serial && x.online));
     if (!ok) await new Promise((res) => setTimeout(res, 3000));
   }
+  drawBleCard();
   if ($('#modal').hidden) return;
   if (ok) { welcomeStep = ''; renderWelcome(); }               // step 2 done: into the app
   showModal(ok
@@ -1454,13 +1487,14 @@ function renderWelcome() {
       : 'Sign in to connect this computer to your Notch. Then it can open apps, find files and do things here when you ask.'}</p>
     <div class="wseg"><button data-signmode="in" class="${up ? '' : 'on'}">Sign in</button><button data-signmode="up" class="${up ? 'on' : ''}">Create account</button></div>
     <input id="obEmail" type="email" placeholder="Email" autocomplete="username" spellcheck="false" value="${esc(signDraft)}">
-    <input id="obPass" type="password" placeholder="${up ? 'Password (8 characters or more)' : 'Password'}" autocomplete="${up ? 'new-password' : 'current-password'}">
+    ${pwField('obPass', `placeholder="${up ? 'Password (8 characters or more)' : 'Password'}" autocomplete="${up ? 'new-password' : 'current-password'}"`)}
     <div class="serr" id="obErr" hidden></div>
     <button class="btn primary wide" id="obGo">${up ? 'Create account' : 'Sign in'}</button>
     <div class="wfoot">Server: <span id="obHost">${esc(hostOf(signAt()))}</span> <button class="link" data-signserver>Change</button>
       · <button class="link" id="obCode">Have a pairing code?</button></div>
     <div class="wcode" id="obCodeBox" hidden><input id="obCodeIn" placeholder="6-digit code" inputmode="numeric" autocomplete="one-time-code" maxlength="9"><button class="btn" id="obCodeGo">Connect</button></div></div>`;
   bindSignIn(el, 'ob', () => { el.dataset.step = ''; renderWelcome(); });
+  bindEyes(el);
   $('#obCode').onclick = () => { $('#obCodeBox').hidden = false; $('#obCodeIn').focus(); };
   const code = async () => {
     const r = await notch.redeem(signAt(), $('#obCodeIn').value);
@@ -1942,7 +1976,7 @@ function renderAutomations() {
   setSide(store.get('notchSideOff', '0') === '1', false);
   renderAll();
   show('home');
-  notch.onStatus((st) => { S.status = st; renderStatus(); if (view === 'home') renderHomeStatus(); });
+  notch.onStatus((st) => { S.status = st; renderStatus(); if (view === 'home') { renderHomeStatus(); drawBleCard(); } });
   notch.onVolume((v) => { S.volume = v; drawVolume(); });
   notch.onActivity(onActivity);
   notch.onApprovals((list) => { S.approvals = list; renderApprovals(list); });
