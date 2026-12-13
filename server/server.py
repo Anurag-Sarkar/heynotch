@@ -439,11 +439,15 @@ async def _handle_command(ws: WebSocket, audio: bytes, t_end: float, follow_up: 
         rid = recordings.save(audio, clip, text, config.SAMPLE_RATE, note.strip())
     except Exception as e:
         print("recording not saved:", repr(e))
-    if vid is not None and not voiceid.is_you(vid):
-        msg_ = f'not your voice ({vid:.2f} < {config.VOICE_ID_THRESHOLD}) - ignored: "{text[:60]}"'
+    if vid is not None and not voiceid.is_you(vid, secs):
+        msg_ = (f'not your voice ({vid:.2f} < {voiceid.threshold_for(secs):.2f} for {secs:.1f}s) - ignored: '
+                f'"{text[:60]}"')
         print("voice id:", msg_)
         activity.log("ignored", msg_)
-        _end_live_chat()                                   # not him: straight back to waiting for "Hey Notch"
+        if first_wake:                                     # what woke Notch wasn't him: back to waiting for "Hey Notch"
+            _end_live_chat()
+        # in an open chat (a follow-up) just skip this sentence and keep listening: one misjudged sentence of his
+        # mustn't close the conversation, and someone else talking ends it anyway when the quiet timer runs out
         if first_wake:                                     # and what woke Notch wasn't him: a false wake
             try:
                 kept = wakeword_samples.save_false_wake(audio, heard=text, score=vid)
@@ -695,14 +699,14 @@ async def robot_session(ws: WebSocket, serial: str = ""):
                         if config.EARLY_STT:
                             pretranscribe(live.draft)
                         live.draft = None
-                    # voice ID, live: every second of a long sentence, is the last 2 s still you? Twice "no" in a
+                    # voice ID, live: every second of a long sentence, is the last 2 s still you? Three "no"s in a
                     # row = someone else took over (or it's background chatter): end the sentence there.
                     if live.in_speech and config.VOICE_ID_STREAM and voiceid.active(True) and len(live.clip) > 78:
                         if vid_check is not None and vid_check.done():
                             s_ = None if vid_check.exception() else vid_check.result()
                             vid_check = None
-                            vid_bad = vid_bad + 1 if (s_ is not None and not voiceid.is_you(s_)) else 0
-                            if vid_bad >= 2:
+                            vid_bad = vid_bad + 1 if (s_ is not None and not voiceid.is_you(s_, 2.0)) else 0
+                            if vid_bad >= 3:             # 3 clear "no"s in a row (~3 s), not a dip in his voice
                                 part = live.cut(len(live.clip) - 62)
                                 vid_bad = 0
                                 print("voice id: someone else is talking - stopped listening to this sentence")
@@ -822,6 +826,8 @@ async def robot_session(ws: WebSocket, serial: str = ""):
                 # "Hey Notch"). Without it, listening starts after the beep and there's no wake word to strip.
                 live_pre = bool(event.get("preroll", True))
                 live_started = live_last
+                if live_wake:
+                    brain.warm_cache_now()              # cold after a break: warm Haiku's cache while he talks
                 print("live: woke up on \"Hey Notch\"" if live_wake else "live: hands-free conversation started")
                 activity.log("session", "woke up on \"Hey Notch\"" if live_wake else "hands-free chat started")
                 await ws.send_json({"type": "live", "text": "listening (hands-free)", "emotion": "listening"})

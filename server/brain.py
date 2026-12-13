@@ -509,25 +509,49 @@ def _speed() -> dict:
 _last_call = 0.0
 
 
+_warmed_cache = 0.0     # when the instruction cache was last written by a warm-up
+_warming = False
+
+
+async def _warm_cache(why: str):
+    global _warmed_cache, _warming
+    if _warming:
+        return
+    _warming = True
+    try:
+        apps = mcp_client.connected()
+        app_tools, _ = tool_picker.pick(mcp_client.tool_defs())
+        msg = await claude.messages.create(
+            model=config.HAIKU_MODEL, max_tokens=16, system=system_prompt(apps), tools=tools(app_tools),
+            messages=[{"role": "user", "content": "(cache warm-up, reply with ok)"}],
+            extra_body={"output_config": {"effort": "low"}})
+        _warmed_cache = time.time()
+        activity.track_background(getattr(msg, "usage", None), why)
+    except Exception as e:
+        print(f"{why}:", repr(e))
+    finally:
+        _warming = False
+
+
+def warm_cache_now():
+    """He just said "Hey Notch": if the cache has gone cold (nothing for ~4.5 min), write it now, while he's still
+    talking (~2 s), so his answer starts from a warm cache (about 1 s faster). Warm already: nothing to do."""
+    if not config.KEEP_WARM or time.time() - max(_last_call, _warmed_cache) < 270:
+        return
+    asyncio.ensure_future(_warm_cache("warm-up on wake"))
+
+
 async def keep_warm():
     """Anthropic keeps Notch's long instructions + tool list cached for 5 minutes, which makes answers start
     faster. While you're using Notch (answered in the last 30 min), touch the cache every ~4 minutes so the next
-    answer doesn't pay the slow, uncached start. Costs a fraction of a paisa each time."""
+    answer doesn't pay the slow, uncached start. Costs a fraction of a paisa each time. After a longer break the
+    cache is warmed again the moment you say "Hey Notch" (warm_cache_now)."""
     while True:
         await asyncio.sleep(240)
         idle = time.time() - _last_call
-        if not config.KEEP_WARM or idle < 230 or idle > 1800:
+        if not config.KEEP_WARM or idle < 230 or idle > 1800 or time.time() - _warmed_cache < 230:
             continue
-        try:
-            apps = mcp_client.connected()
-            app_tools, _ = tool_picker.pick(mcp_client.tool_defs())
-            msg = await claude.messages.create(
-                model=config.HAIKU_MODEL, max_tokens=16, system=system_prompt(apps), tools=tools(app_tools),
-                messages=[{"role": "user", "content": "(cache warm-up, reply with ok)"}],
-                extra_body={"output_config": {"effort": "low"}})
-            activity.track_background(getattr(msg, "usage", None), "keep-warm")
-        except Exception as e:
-            print("keep-warm:", repr(e))
+        await _warm_cache("keep-warm")
 
 
 active = 0      # answers being worked on right now (brief.py waits until there are none)

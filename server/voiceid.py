@@ -243,8 +243,21 @@ def active(follow_up: bool) -> bool:
     return enrolled() > 0 and (mode == "all" or (mode == "followups" and follow_up))
 
 
-def is_you(s: float | None) -> bool:
-    return s is None or s >= config.VOICE_ID_THRESHOLD
+SHORT_EASE = 0.2   # a 1 s clip needs this much less similarity than a 3 s one (scaled in between)
+
+
+def threshold_for(secs: float | None) -> float:
+    """The bar for a clip this long. Your voice scores ~0.6-0.8 on 2-6 s sentences but only ~0.3-0.45 on 1-1.5 s
+    ones ("How are you doing?"), while other people stay ~0-0.3: so short clips get a lower bar, down to
+    VOICE_ID_THRESHOLD - 0.2 at 1 s. 3 s and longer: VOICE_ID_THRESHOLD as set."""
+    t = config.VOICE_ID_THRESHOLD
+    if secs is None or secs >= 3.0:
+        return t
+    return t - SHORT_EASE * (3.0 - max(1.0, secs)) / 2.0
+
+
+def is_you(s: float | None, secs: float | None = None) -> bool:
+    return s is None or s >= threshold_for(secs)
 
 
 # ------------------------------------------------------------------ website: Voice ID tab
