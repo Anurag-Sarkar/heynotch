@@ -27,7 +27,17 @@ FILES = {
 
 @router.get("/admin", include_in_schema=False)
 async def admin_index():
-    return FileResponse(ADMIN_DIR / "index.html", media_type="text/html", headers=NO_CACHE)
+    """The page, with each file's address carrying its change time (?v=...): Cloudflare tells browsers to keep .js/.css
+    for 4 hours whatever we say, so a changed file must get a new address or browsers keep showing the old admin."""
+    from fastapi.responses import HTMLResponse
+    html = (ADMIN_DIR / "index.html").read_text(encoding="utf-8")
+    for name, (path, _kind) in FILES.items():
+        try:
+            v = int(path.stat().st_mtime)
+        except OSError:
+            continue
+        html = html.replace(f'/admin/{name}"', f'/admin/{name}?v={v}"')
+    return HTMLResponse(html, headers=NO_CACHE)
 
 
 @router.get("/admin/admin.js", include_in_schema=False)
