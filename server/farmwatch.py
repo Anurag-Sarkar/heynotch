@@ -178,4 +178,4 @@ async def run():
         if say:
             await say(text, "print farm update")
         else:
-            await hub.notify(text, "happy" if "error" not in text else "surprised")
+            await hub.notify(text, "happy" if "error" not in text else "surprised", source="printer")

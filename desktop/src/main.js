@@ -117,6 +117,19 @@ function remoteApproval(a) {
   pillApprovals();
 }
 // Tell the server when he's using this computer (keyboard / mouse), so captions show on the computer he's at and
+// A notification from a tool (print farm, Kokoon Task, a reminder…): a system pop-up (macOS: top right), or a toast in
+// the window if he's looking at it. The server decides which devices get it (notify_rules.py).
+function showPopup(p) {
+  if (!p) return;
+  if (p.kind === 'job' && p.computer && p.computer === settings.get().label) return;   // its own job: already told
+  const body = [p.title, p.text].filter(Boolean).join(' — ').slice(0, 300);
+  if (win && !win.isDestroyed() && win.isVisible() && win.isFocused()) { send('popup', p); return; }
+  if (!Notification.isSupported()) { send('popup', p); return; }
+  const n = new Notification({ title: String(p.app || 'Notch'), body, silent: false });
+  n.on('click', () => { if (win && !win.isDestroyed()) { win.show(); win.focus(); send('nav', { view: 'home' }); } });
+  n.show();
+}
+
 // "this file" means this one. Sent when he comes back to it, when another computer was the current one, and every
 // 15 s while he keeps working here. Only the idle time is sent, never what he types.
 function startPresence() {
@@ -771,7 +784,8 @@ function setupIpc() {
     robot: 'robot', conversations_search: 'conversations_search', pins: 'pins', pin: 'pins', unpin: 'pins',
     conversation_delete: 'conversation_deleted', conversation_handoff: 'handoff_result', brief: 'brief',
     robot_ticket: 'robot_ticket', robots: 'robots', robot_release: 'robots',
-    voices: 'voices', voice_sample: 'voice_sample', voice_set: 'voice_set' };
+    voices: 'voices', voice_sample: 'voice_sample', voice_set: 'voice_set',
+    notify_rules: 'notify_rules', notify_rule_set: 'notify_rules' };
   const SLOW = { automation_run: 90000, conversation_handoff: 90000, alert_action: 60000 };
   ipcMain.handle('server', (_e, msg) => {
     const type = msg && REPLY[msg.type];
@@ -869,6 +883,8 @@ app.whenReady().then(async () => {
   });
   conn.on('alert', (a) => { send('alert', a); remoteApproval(a); });
   conn.on('alert_update', (m) => { send('alert_update', m.alert); remoteApproval(m.alert); });
+  conn.on('popup', (p) => showPopup(p));
+  conn.on('notify_rules', (m) => send('notify_rules', m.sources || []));
   conn.on('automations_changed', () => send('automations_changed'));
   conn.on('pins_changed', () => send('pins_changed'));
   conn.on('quiet', (q) => { send('quiet', q); updateTray(); });

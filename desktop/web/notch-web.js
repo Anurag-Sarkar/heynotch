@@ -47,6 +47,9 @@
     });
   }
 
+  // this tab in front or not: the server sends pop-ups "where I am" to the device he's using
+  document.addEventListener('visibilitychange', () => { if (conn.state === 'connected') send({ type: 'presence', open: !document.hidden }); });
+
   function connect() {
     clearTimeout(conn.timer);
     if (conn.ws) { try { conn.ws.close(); } catch { /* ignore */ } conn.ws = null; }
@@ -55,7 +58,10 @@
     const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/client`);
     conn.ws = ws;
     let refused = false;
-    ws.onopen = () => send({ type: 'hello', token: store.token, device: 'web', label: LABEL, kind: 'browser', platform: 'web', version: 'web', tools: [] });
+    ws.onopen = () => {
+      send({ type: 'hello', token: store.token, device: 'web', label: LABEL, kind: 'browser', platform: 'web', version: 'web', tools: [] });
+      send({ type: 'presence', open: !document.hidden });   // pop-ups "where I am": is this tab in front?
+    };
     ws.onmessage = (e) => {
       let msg;
       try { msg = JSON.parse(e.data); } catch { return; }
@@ -104,6 +110,8 @@
           break;
         }
         case 'alert': emit('alert', msg); break;
+        case 'popup': emit('popup', msg); break;
+        case 'notify_rules': emit('notify_rules', msg.sources || []); break;
         case 'alert_update': emit('alert_update', msg.alert); break;
         case 'conversations_changed': case 'tracking_changed': case 'automations_changed': case 'pins_changed':
           emit(msg.type);
@@ -177,7 +185,8 @@
     robot: 'robot', conversations_search: 'conversations_search', pins: 'pins', pin: 'pins', unpin: 'pins',
     conversation_delete: 'conversation_deleted', conversation_handoff: 'handoff_result', brief: 'brief',
     robot_ticket: 'robot_ticket', robots: 'robots', robot_release: 'robots',
-    voices: 'voices', voice_sample: 'voice_sample', voice_set: 'voice_set' };
+    voices: 'voices', voice_sample: 'voice_sample', voice_set: 'voice_set',
+    notify_rules: 'notify_rules', notify_rule_set: 'notify_rules' };
   const SLOW = { automation_run: 90000, conversation_handoff: 90000, alert_action: 60000 };
   const notHere = async () => ({ error: 'That needs Notch Desktop on a computer.' });
   let volumeTest = null;
@@ -266,7 +275,7 @@
     whatsapp: async () => ({ available: false }), whatsappEnable: notHere, whatsappLogout: notHere, whatsappLink: notHere, whatsappImport: notHere,
     // events
     onWhatsapp: on('whatsapp'), onAlertUpdate: on('alert_update'), onAutomationsChanged: on('automations_changed'), onPinsChanged: on('pins_changed'),
-    onQuiet: on('quiet'), onRobot: on('robot'), onMeeting: on('meeting'), onAlert: on('alert'), onConversationsChanged: on('conversations_changed'),
+    onQuiet: on('quiet'), onRobot: on('robot'), onMeeting: on('meeting'), onAlert: on('alert'), onPopup: on('popup'), onNotifyRules: on('notify_rules'), onConversationsChanged: on('conversations_changed'),
     onTrackingChanged: on('tracking_changed'), onFilesChanged: on('files_changed'), onNav: on('nav'), onVolume: on('volume'), onStatus: on('status'),
     onActivity: on('activity'), onApprovals: on('approvals'), onState: on('state'), onTranscript: on('transcript'),
     onTheme: (fn) => {

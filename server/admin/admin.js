@@ -663,6 +663,59 @@ async function fvUse(id, btn) {
 // ---------------- Apps (MCP servers) ----------------
 
 const APPS = { servers: [] };
+// ---------------- Notifications ----------------
+
+const NTF = { sources: [], url: '', token: '' };
+const POPUP_OPTS = [['all', 'All devices'], ['active', 'Where I am'], ['off', 'Off']];
+SEC.notify = {
+  title: 'Notifications',
+  html: () => `<h1>Notifications</h1><p class="lead">How each tool tells you something: Notch says it out loud, and a pop-up on your computer or phone.
+      “Where I am” = the computer you're using, or the phone / browser with Notch open (every device if you're away from all of them).
+      Everything also lands in Alerts in the apps. Quiet hours keep all but urgent ones silent.</p>
+    <div class="group-title">Sources</div><div class="group" id="ntfList">${loadingRow()}</div>
+    <div class="group-title">Let any tool send one</div><div class="group">
+      <div class="note hint">Connected apps (MCP) can send one themselves: an MCP log message at level <b>notice</b> or higher becomes a notification.
+        Anything else (a script, Zapier, n8n, another service) can post to this address with the key.</div>
+      ${row('Address', '', '<code id="ntfUrl" class="sel">…</code>')}
+      ${row('Key', 'Keep it private: anyone with it can send you notifications.', '<div class="ctl"><code id="ntfKey" class="sel">••••••••</code><button class="btn small" id="ntfShow">Show</button><button class="btn small danger" id="ntfNew">New key</button></div>')}
+      ${row('Example', '', '<code class="sel ntfex" id="ntfEx"></code>')}
+    </div>`,
+  bind(el) {
+    el.addEventListener('change', (e) => {
+      const t = e.target.closest('[data-speak]');
+      if (t) run(() => ntfSet(t.dataset.speak, { speak: t.checked }));
+    });
+    el.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-popup] button');
+      if (b) run(() => ntfSet(b.parentElement.dataset.popup, { popup: b.dataset.v }));
+      const t = e.target.closest('[data-ntest]');
+      if (t) run(async () => { const r = await api('POST', '/api/admin/notify/test', { key: t.dataset.ntest }); toast(r.ok ? 'Test sent' : 'Not sent: that source is off in Alerts'); });
+    });
+    $('#ntfShow', el).addEventListener('click', () => { const k = $('#ntfKey'); const shown = k.dataset.shown === '1'; k.dataset.shown = shown ? '0' : '1'; k.textContent = shown ? '••••••••' : NTF.token; $('#ntfShow').textContent = shown ? 'Show' : 'Hide'; });
+    $('#ntfNew', el).addEventListener('click', () => run(async () => {
+      if (!await confirmBox('Make a new key?', 'Anything using the current key stops being able to send notifications until you give it the new one.', 'New key', true)) return;
+      ntfDraw(await api('POST', '/api/admin/notify/token'));
+      toast('New key made');
+    }));
+  },
+  async load() { ntfDraw(await api('GET', '/api/admin/notify')); },
+};
+function ntfDraw(d) {
+  Object.assign(NTF, d);
+  $('#ntfList').innerHTML = NTF.sources.map((s) => `<div class="row ntfrow"><div class="grow"><div>${esc(s.label)}</div><div class="sub">${esc(s.sub || '')}</div></div>
+    <div class="ctl ntfctl"><label class="ntfsay" title="Notch says it out loud"><span class="sub">Say it</span><label class="switch"><input type="checkbox" data-speak="${esc(s.key)}" ${s.speak ? 'checked' : ''} aria-label="${esc(s.label)}: Notch says it"><span></span></label></label>
+      <div class="seg" data-popup="${esc(s.key)}" aria-label="${esc(s.label)}: pop-up">${POPUP_OPTS.map(([v, l]) => `<button data-v="${v}" class="${s.popup === v ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <button class="btn small" data-ntest="${esc(s.key)}" title="Send a test notification">Test</button></div></div>`).join('') || emptyRow('Nothing yet.');
+  $('#ntfUrl').textContent = NTF.url;
+  const k = $('#ntfKey');
+  if (k.dataset.shown === '1') k.textContent = NTF.token;
+  $('#ntfEx').textContent = `curl -X POST ${NTF.url} -H "Authorization: Bearer <key>" -H "Content-Type: application/json" -d '{"app": "kokoon_task", "title": "Task due today", "text": "Ship the robot firmware"}'`;
+}
+async function ntfSet(key, patch) {
+  ntfDraw(await api('POST', '/api/admin/notify/rule', { key, ...patch }));
+  toast('Saved');
+}
+
 SEC.apps = {
   title: 'Apps',
   html: () => `<h1>Apps</h1><p class="lead">MCP servers Notch's brain can use directly. Changes apply to the next thing you say.</p>

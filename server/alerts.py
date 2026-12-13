@@ -142,7 +142,7 @@ def add(kind: str, title: str, text: str = "", **extra) -> dict | None:
     item = {"id": f"a{int(time.time() * 1000)}{_n}", "t": time.time(), "kind": kind,
             "title": " ".join(str(title).split())[:140], "text": str(text).strip()[:500], "state": "open",
             "actions": list(ACTIONS.get(kind, [])) + ["dismiss"], **extra}
-    if quiet() and not urgent(kind, f"{title} {text}"):
+    if quiet() and not (extra.get("urgent") or urgent(kind, f"{title} {text}")):
         item["quiet"] = True
     items.append(item)
     try:

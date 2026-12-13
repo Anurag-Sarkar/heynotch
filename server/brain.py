@@ -718,7 +718,9 @@ async def job_done(job_id: int, task: str, ok: bool, output: str):
     )
     activity.track_background(getattr(msg, "usage", None), f"report on Claude job #{job_id}")
     emotion, text = split_emotion("".join(b.text for b in msg.content if b.type == "text"))
-    spoke_up(text, emotion, f"Claude job #{job_id} finished")
-    await hub.notify(text, emotion if ok else "sad")
+    import notify_rules
+    if notify_rules.speaks("job"):
+        spoke_up(text, emotion, f"Claude job #{job_id} finished")
+    await hub.notify(text, emotion if ok else "sad", source="job")
     asyncio.create_task(memory.review(claude, config.HAIKU_MODEL,
                                       f"Claude finished a job.\nJob: {task}\nResult: {output[:2000]}"))

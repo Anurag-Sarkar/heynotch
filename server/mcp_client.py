@@ -16,6 +16,7 @@ import desktop_bridge   # Notch Desktop: a computer's tools, handed over like a 
 import mcp_store
 
 RESULT_LIMIT = 8000   # characters of tool output passed back to Haiku
+NOTIFY_LEVELS = ("notice", "warning", "error", "critical", "alert", "emergency")   # MCP log levels = notifications
 
 
 def _tool_name(server: str, tool: str) -> str:
@@ -54,7 +55,7 @@ class Server:
         delay = 2
         while True:
             try:
-                async with mcp_store.open_session(self.cfg["url"], self.cfg.get("token", "")) as session:
+                async with mcp_store.open_session(self.cfg["url"], self.cfg.get("token", ""), on_log=self._log) as session:
                     listed = await session.list_tools()
                     allowed = set(self.cfg.get("tools") or [])
                     self.tools = {}
@@ -92,6 +93,22 @@ class Server:
                 print(f"mcp: {self.name} unavailable ({self.error[:120]}), retrying in {delay}s")
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, 60)
+
+    async def _log(self, params):
+        """The server sent a log message (MCP notifications/message). "notice" and above are notifications for him:
+        data can be text, or {"title": ..., "text": ..., "urgent": ...}. Lower levels are just printed."""
+        level = str(getattr(params, "level", "info"))
+        data = getattr(params, "data", "")
+        if level not in NOTIFY_LEVELS:
+            print(f"mcp: {self.name} log [{level}]: {str(data)[:200]}")
+            return
+        if isinstance(data, dict):
+            title, text = data.get("title") or "", data.get("text") or data.get("message") or ""
+            urgent = bool(data.get("urgent"))
+        else:
+            title, text, urgent = "", str(data), False
+        import notify_rules
+        notify_rules.incoming(self.name, title, text, urgent=urgent or level in ("alert", "critical", "emergency"))
 
     async def call(self, exposed: str, args: dict) -> str:
         real = self.tools[exposed][0]

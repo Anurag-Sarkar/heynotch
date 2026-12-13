@@ -33,12 +33,12 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const human = (name) => String(name).replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
 const clock = (ts) => new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).replace(/\s?[AP]M$/i, '');
 const get = (obj, key) => key.split('.').reduce((o, k) => (o == null ? o : o[k]), obj);
-function toast(text) {
+function toast(text, ms = 1800) {
   const t = $('#toast');
   t.textContent = text;
   t.classList.add('on');
   clearTimeout(toast.t);
-  toast.t = setTimeout(() => t.classList.remove('on'), 1800);
+  toast.t = setTimeout(() => t.classList.remove('on'), ms);
 }
 const connected = () => S && S.status.state === 'connected';
 
@@ -577,6 +577,7 @@ const RENDER = {
     return `<h1>Alerts &amp; quiet hours</h1><p class="lead">What shows up on Home and your phone, and when the robot keeps quiet.</p>
     ${group('Quiet hours', [row(on ? `Quiet until ${esc(when(q.until * 1000))}` : 'Off', 'The robot says nothing on its own. Timers, reminders and printer problems still get through; everything else waits in Alerts.',
       on ? '<button class="btn" data-quiet="0">Turn off</button>' : '<button class="btn" data-quiet="1h">For an hour</button><button class="btn" data-quiet="am">Until morning</button>')])}
+    ${notifyRulesGroup()}
     ${group('Show alerts for', [
       pref('approval', 'Approvals', 'When Notch needs your OK on a computer.'),
       pref('job', 'Finished jobs', 'Claude Code / Codex jobs, meeting notes.'),
@@ -672,6 +673,56 @@ function openSettings(which) {
 }
 
 // Settings and Automations share the row/group helpers and the bind* functions; re-render whichever is showing
+// ---------------- notifications: how each source tells him (server: notify_rules.py) ----------------
+
+const NR = { sources: null, tried: false, loading: false };
+const POPUPS = [['all', 'All devices'], ['active', 'Where I am'], ['off', 'Off']];
+async function loadNotifyRules() {
+  if (NR.loading || !connected()) return;
+  NR.loading = true;
+  const r = await notch.server({ type: 'notify_rules' });
+  NR.loading = false;
+  NR.tried = true;
+  NR.sources = r && Array.isArray(r.sources) ? r.sources : null;     // an older server doesn't answer: no section
+  if (view === 'settings' && section === 'alerts') renderSettings();
+}
+function notifyRulesGroup() {
+  if (!NR.tried) { setTimeout(loadNotifyRules, 0); return ''; }
+  if (!NR.sources) return '';
+  const rows = NR.sources.map((s) => row(esc(s.label), esc(s.sub || ''), `<div class="ntfctl">
+      <label class="ntfsay" title="Notch says it out loud"><span class="sub">Say it</span><label class="switch"><input type="checkbox" data-nsay="${esc(s.key)}" ${s.speak ? 'checked' : ''} aria-label="${esc(s.label)}: Notch says it"><span></span></label></label>
+      <div class="seg" data-npop="${esc(s.key)}">${POPUPS.map(([v, l]) => `<button data-v="${v}" class="${s.popup === v ? 'on' : ''}">${l}</button>`).join('')}</div></div>`));
+  if (S.web && 'Notification' in window) {
+    const p = Notification.permission;
+    rows.push(row('Pop-ups in this browser', p === 'granted' ? 'On: they show when this tab isn\'t in front.' : p === 'denied' ? 'Blocked in the browser\'s site settings.' : 'Allow them so notifications show when this tab isn\'t in front.',
+      p === 'default' ? '<button class="btn" id="nAllow">Allow</button>' : ''));
+  }
+  return group('How Notch tells you', rows) + '<p class="sub gfoot">Say it: the robot says it out loud. Pop-up: on all your devices, or only where you are (the computer you\'re using, or the phone or browser with Notch open). Everything also lands in Alerts.</p>';
+}
+function bindNotifyRules(root) {
+  $$('[data-nsay]', root).forEach((c) => { c.onchange = () => setNotifyRule(c.dataset.nsay, { speak: c.checked }); });
+  $$('[data-npop] button', root).forEach((b) => { b.onclick = () => setNotifyRule(b.parentElement.dataset.npop, { popup: b.dataset.v }); });
+  const allow = $('#nAllow', root);
+  if (allow) allow.onclick = async () => { await Notification.requestPermission(); renderSettings(); };
+}
+async function setNotifyRule(key, patch) {
+  const r = await notch.server({ type: 'notify_rule_set', key, ...patch });
+  if (r && r.error) { toast(r.error); return; }
+  if (r && Array.isArray(r.sources)) NR.sources = r.sources;
+  toast('Saved');
+  renderSettings();
+}
+function showPopup(p) {
+  if (!p) return;
+  const line = `${p.app || 'Notch'}: ${p.title || ''}${p.text ? ` — ${p.text}` : ''}`;
+  if (S.web && document.hidden && 'Notification' in window && Notification.permission === 'granted') {
+    const n = new Notification(p.app || 'Notch', { body: [p.title, p.text].filter(Boolean).join(' — ').slice(0, 300) });
+    n.onclick = () => { window.focus(); show('home'); n.close(); };
+    return;
+  }
+  toast(line.slice(0, 160), 6000);
+}
+
 function renderSettings() {
   if (view === 'auto') { renderAutomations(); return; }
   if ($('#settings').hidden) return;
@@ -748,6 +799,7 @@ function bindSettings() {
     showModal(`<h2>Restart the robot?</h2><p>It'll be back in about 20 seconds.</p><div class="actions"><button class="btn" data-x>Cancel</button><button class="btn primary" id="mRestart">Restart</button></div>`);
     $('#mRestart').onclick = async () => { closeModal(); await control({ type: 'robot', restart: true }, 'Restarting the robot'); };
   });
+  bindNotifyRules(root);
   const mic = $('#sMic', root);
   if (mic) mic.onchange = () => control({ type: 'robot', mute: !mic.checked }, mic.checked ? 'Microphone on' : 'Robot muted');
   $$('[data-pref]', root).forEach((c) => { c.onchange = () => control({ type: 'alert_prefs', prefs: { [c.dataset.pref]: c.checked ? 'on' : 'off' } }, 'Saved'); });
@@ -2116,6 +2168,8 @@ function renderAutomations() {
     if (view === 'auto' && !$('#auto').contains(document.activeElement)) renderAutomations();
   });
   notch.onTranscript((text) => { setThinking(false); addYou(text, 'Voice'); setThinking(true); });
+  if (notch.onPopup) notch.onPopup(showPopup);
+  if (notch.onNotifyRules) notch.onNotifyRules((list) => { NR.sources = list; NR.tried = true; if (view === 'settings' && section === 'alerts') renderSettings(); });
   notch.onAlert((a) => { home.alerts = [a, ...home.alerts.filter((x) => x.id !== a.id)].slice(0, 100); if (view === 'home') renderHome(); else markUnread(); });
   notch.onConversationsChanged(() => { loadConversations(); if (view === 'home') renderHome(); });
   notch.onAlertUpdate((a) => { if (!a) return; home.alerts = home.alerts.map((x) => (x.id === a.id ? a : x)); if (view === 'home') drawAlerts(); });

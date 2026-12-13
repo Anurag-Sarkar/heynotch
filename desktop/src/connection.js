@@ -150,6 +150,8 @@ class Connection extends EventEmitter {
         case 'approval_answer':         // an approval here, answered on the phone
         case 'job_stop':                // stop a second-brain job (from the phone / Home)
         case 'rule_toggle':             // switch a watched-folder rule
+        case 'popup':                   // a notification for this computer (notify_rules.py on the server)
+        case 'notify_rules':            // how each source tells him (changed somewhere)
           this.emit(msg.type, msg);
           break;
         case 'at_computer':             // he moved to another computer (or walked away: name null)

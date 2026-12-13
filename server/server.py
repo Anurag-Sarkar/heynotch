@@ -56,6 +56,7 @@ import desktop_bridge
 import accounts
 import website
 import admin_page
+import notify_rules
 import brief
 import alerts
 import watches
@@ -75,6 +76,7 @@ app.include_router(voiceid.router)    # Voice ID tab: enrol your voice     # wak
 app.include_router(accounts.router)        # accounts, robots that sign in with their own key, /robots
 app.include_router(desktop_bridge.router)   # phone app + Notch Desktop: /client, pairing, /devices
 app.include_router(admin_page.router)       # the admin website (looks like Notch Desktop): /admin
+app.include_router(notify_rules.router)     # POST /api/notify: any tool can send a notification (key on /admin)
 
 
 @app.on_event("shutdown")
@@ -362,9 +364,15 @@ async def handle_command(ws: WebSocket, audio: bytes, t_end: float, follow_up: b
 _last_turn = 0.0
 
 
-async def announce(fact: str, kind: str = "update"):
+async def announce(fact: str, kind: str = "update", source: str = ""):
     """Notch says something on its own (reminder, timer, farm update): worded by Haiku in its personality.
-    Timers, reminders and print farm errors still get through quiet hours; the rest waits for later."""
+    Timers, reminders and print farm errors still get through quiet hours; the rest waits for later.
+    source: where it came from (notify_rules.py): not said at all if he turned speaking off for it."""
+    if not source:
+        source = "printer" if "farm" in kind else "reminder" if ("timer" in kind or "reminder" in kind) else ""
+    if source and not notify_rules.speaks(source):
+        await hub.notify(fact, "happy", kind="notify", source=source)    # logged as "not said"
+        return
     urgent = "timer" in kind or "reminder" in kind or ("farm" in kind and "error" in fact.lower())
     if alerts.quiet() and not urgent:
         await hub.notify(fact, "happy", kind="notify")          # logged only
@@ -375,6 +383,7 @@ async def announce(fact: str, kind: str = "update"):
 
 
 farmwatch.say = announce
+notify_rules.say = announce
 _alarm_stopped_at = 0.0
 
 

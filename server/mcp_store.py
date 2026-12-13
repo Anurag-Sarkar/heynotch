@@ -58,7 +58,7 @@ def remove(name: str):
 
 
 @contextlib.asynccontextmanager
-async def open_session(url: str, token: str = ""):
+async def open_session(url: str, token: str = "", on_log=None):
     """Open an MCP client session (works with mcp 1.x and 2.x). Yields an initialized session."""
     from mcp import ClientSession
 
@@ -84,7 +84,7 @@ async def open_session(url: str, token: str = ""):
         else:                                            # mcp 1.x
             ctx = sh.streamablehttp_client(url, headers=headers)
     async with ctx as streams:
-        async with ClientSession(streams[0], streams[1]) as session:
+        async with ClientSession(streams[0], streams[1], logging_callback=on_log) as session:
             await session.initialize()
             yield session
 

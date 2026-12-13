@@ -59,6 +59,8 @@ contextBridge.exposeInMainWorld('notch', {
   onRobot: on('robot'),
   onMeeting: on('meeting'),
   onAlert: on('alert'),
+  onPopup: on('popup'),
+  onNotifyRules: on('notify_rules'),
   onConversationsChanged: on('conversations_changed'),
   onTrackingChanged: on('tracking_changed'),
   onFilesChanged: on('files_changed'),

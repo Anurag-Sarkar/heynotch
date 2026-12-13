@@ -317,12 +317,18 @@ async def _whole(voice, text):
     yield await voice.synthesize(text, config.TTS_SAMPLE_RATE)
 
 
-async def notify(text: str, emotion: str = "happy", kind: str = "notify", urgent: bool = False):
+async def notify(text: str, emotion: str = "happy", kind: str = "notify", urgent: bool = False, source: str = ""):
     """Send an unprompted message to Notch (and say it), or keep it until Notch reconnects.
-    During quiet hours (alerts.quiet()) only urgent ones are said; the rest are only logged."""
+    During quiet hours (alerts.quiet()) only urgent ones are said; the rest are only logged.
+    source: where it came from ("printer", "app:kokoon_task", ...): not said if he turned speaking off for it."""
     event = {"type": kind, "text": text, "emotion": emotion}
     import activity
     import alerts
+    import notify_rules
+    if source and not notify_rules.speaks(source):
+        print(f"notch (not said, speaking is off for {source}): {text}")
+        activity.log("session", f"not said ({notify_rules.label(source)}: Notch doesn't say these): {activity.short(text, 200)}")
+        return
     if alerts.quiet() and not urgent:
         print(f"notch (quiet hours, not said): {text}")
         activity.log("session", f"quiet hours, not said: {activity.short(text, 200)}")

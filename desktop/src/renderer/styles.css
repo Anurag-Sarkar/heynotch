@@ -517,3 +517,8 @@ mark { background: color-mix(in srgb, var(--accent) 22%, transparent); color: in
 .vpplay { width: 34px; padding: 0; flex: none; }
 .vphead { font-size: 12px; color: var(--ink2); text-transform: uppercase; letter-spacing: .04em; padding: 10px 10px 4px; }
 .vpmore { text-align: center; padding: 8px; }
+
+/* Settings > Alerts: how each source tells him */
+.ntfctl { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: flex-end; }
+.ntfsay { display: inline-flex; align-items: center; gap: 8px; }
+.gfoot { margin: -6px 4px 18px; }

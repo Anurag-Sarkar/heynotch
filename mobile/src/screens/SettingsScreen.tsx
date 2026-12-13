@@ -16,6 +16,15 @@ import { Icon } from "../components/Icon";
 import { VolumeRow } from "../components/VolumeRow";
 import { VoiceSheet } from "../components/VoiceSheet";
 import { loadVoiceNow, useVoiceNow } from "../voices";
+import {
+  type BrowserPermission,
+  type PopupMode,
+  askBrowserPermission,
+  browserPermission,
+  loadNotifyRules,
+  setNotifyRule,
+  useNotifyRules,
+} from "../notify";
 import { AccountSection } from "../components/AccountSection";
 import { loadPairing } from "../pairing";
 import {
@@ -158,6 +167,15 @@ export function SettingsScreen({
   useEffect(() => {
     if (active && connected) loadVoiceNow(); // once: the voice Notch speaks with (Settings > Robot > Voice)
   }, [active, connected]);
+  // How Notch tells you: asked each time Settings shows (the server also pushes changes)
+  const rules = useNotifyRules();
+  useEffect(() => {
+    if (active && connected) loadNotifyRules();
+  }, [active, connected]);
+  const [perm, setPerm] = useState<BrowserPermission>(browserPermission);
+  useEffect(() => {
+    if (active) setPerm(browserPermission());
+  }, [active]);
   // signed in with an account: Settings > Account lists the devices and adds computers, so the old list hides
   const [signedIn, setSignedIn] = useState(false);
   useEffect(() => {
@@ -364,6 +382,90 @@ export function SettingsScreen({
                   />
                 </View>
               </View>
+            </Section>
+          ) : null}
+
+          {rules.sources && !rules.unsupported ? (
+            <Section
+              label="How Notch tells you"
+              footer={
+                "Say it: the robot says it out loud. Pop-up: all your devices, or only where you are (the computer you're using, or the phone with Notch open). Everything also lands in Alerts." +
+                (connected ? "" : " Changes need a connection to Notch.")
+              }
+            >
+              {rules.sources.map((src) => (
+                <View key={src.key}>
+                  <Row
+                    label={src.label}
+                    sub={src.sub || undefined}
+                  />
+                  <View
+                    style={{
+                      marginTop: -6,
+                      opacity: connected ? 1 : 0.4,
+                    }}
+                    pointerEvents={connected ? "auto" : "none"}
+                  >
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        paddingHorizontal: 16,
+                        paddingVertical: 4,
+                      }}
+                    >
+                      <Text style={[t.small, { color: c.ink2 }]}>Say it</Text>
+                      <Toggle
+                        value={src.speak}
+                        disabled={!connected}
+                        label={`${src.label}: say it`}
+                        onChange={(v) => setNotifyRule(src.key, { speak: v })}
+                      />
+                    </View>
+                    <View style={{ marginHorizontal: 8 }}>
+                      <Segmented<PopupMode>
+                        options={[
+                          { value: "all", label: "All devices" },
+                          { value: "active", label: "Where I am" },
+                          { value: "off", label: "Off" },
+                        ]}
+                        value={src.popup}
+                        onChange={(v) => setNotifyRule(src.key, { popup: v })}
+                      />
+                    </View>
+                  </View>
+                </View>
+              ))}
+              {perm !== "unsupported" ? (
+                <Row
+                  key="browser-popups"
+                  label="Pop-ups in this browser"
+                  sub={
+                    perm === "denied"
+                      ? "Allow them in the browser's site settings"
+                      : perm === "default"
+                        ? "When this tab is in the background"
+                        : undefined
+                  }
+                  value={
+                    perm === "granted"
+                      ? "On"
+                      : perm === "denied"
+                        ? "Blocked"
+                        : undefined
+                  }
+                  right={
+                    perm === "default" ? (
+                      <TextButton
+                        label="Allow"
+                        bold
+                        onPress={async () => setPerm(await askBrowserPermission())}
+                      />
+                    ) : undefined
+                  }
+                />
+              ) : null}
             </Section>
           ) : null}
 

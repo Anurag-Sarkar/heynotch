@@ -284,7 +284,7 @@ async def _handle(m: dict, away: bool = False):
         print("whatsapp triggers:", repr(e))
     if not away and any(w.get("say_aloud", True) for w in watched):
         activity.log("session", f"watched WhatsApp chat: message from {who}")
-        await hub.notify(f"WhatsApp from {who}: {m['text'][:140]}", "surprised")
+        await hub.notify(f"WhatsApp from {who}: {m['text'][:140]}", "surprised", source="whatsapp")
 
 
 # ---------------- the old way: the server's own bridge (until a computer holds WhatsApp) ----------------

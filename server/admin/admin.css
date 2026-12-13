@@ -150,3 +150,9 @@ audio { height: 34px; max-width: 100%; }
 /* Voice ID: samples just added with "This is me" flash once */
 @keyframes vidFresh { from { background: color-mix(in srgb, var(--ok) 22%, transparent); } to { background: transparent; } }
 .tbl tr.fresh td { animation: vidFresh 2.4s ease-out; }
+
+/* Notifications page */
+.ntfctl { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: flex-end; }
+.ntfsay { display: inline-flex; align-items: center; gap: 8px; }
+code.sel { user-select: all; word-break: break-all; font-size: 12px; }
+code.ntfex { display: block; max-width: 520px; white-space: pre-wrap; }

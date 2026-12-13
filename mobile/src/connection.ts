@@ -187,6 +187,10 @@ type Handlers = {
   control: (msg: Record<string, any>) => void;
   /** replies to the voice picker: voices, voice_sample, voice_set (voices.ts matches them to its requests) */
   voice: (msg: Record<string, any>) => void;
+  /** a pop-up meant for this device right now (notify.ts shows it) */
+  popup: (msg: Record<string, any>) => void;
+  /** the per-source notification rules: a reply to notify_rules / notify_rule_set, or a broadcast (notify.ts) */
+  notifyRules: (msg: Record<string, any>) => void;
 };
 
 export const APP_VERSION = Constants.expoConfig?.version ?? '1.0.0';
@@ -556,6 +560,8 @@ export class Connection {
     alert: new Set(),
     control: new Set(),
     voice: new Set(),
+    popup: new Set(),
+    notifyRules: new Set(),
   };
   private appStateSub: { remove: () => void } | null = null;
   private featureTimer: ReturnType<typeof setTimeout> | undefined;
@@ -614,6 +620,9 @@ export class Connection {
     });
     this.online.set(false);
     this.appStateSub = AppState.addEventListener('change', this.onAppState);
+    if (Platform.OS === 'web' && typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.onVisibility);
+    }
     this.connect();
   }
 
@@ -621,6 +630,9 @@ export class Connection {
     this.stopped = true;
     this.appStateSub?.remove();
     this.appStateSub = null;
+    if (Platform.OS === 'web' && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.onVisibility);
+    }
     clearTimeout(this.retryTimer);
     this.closeSocket();
     this.failPending('Disconnected.');
@@ -637,8 +649,31 @@ export class Connection {
     this.connect();
   }
 
+  // Presence: tells Notch whether Notch is open in front of the user here, so "Where I am" pop-ups find this device.
+  // (A phone in the background gets no pop-up at all: that would need a push service, which Notch doesn't use.)
+  // Older servers ignore it.
+  private isOpen(): boolean {
+    if (Platform.OS === 'web' && typeof document !== 'undefined') return !document.hidden;
+    return AppState.currentState === 'active';
+  }
+
+  private sendPresence(open = this.isOpen()) {
+    if (this.store.get().state === 'connected') this.send({ type: 'presence', open });
+  }
+
+  private onVisibility = () => {
+    if (this.stopped || typeof document === 'undefined') return;
+    this.sendPresence(!document.hidden);
+  };
+
   private onAppState = (next: AppStateStatus) => {
-    if (next !== 'active' || this.stopped) return;
+    if (this.stopped) return;
+    if (next === 'background' || next === 'inactive') {
+      this.sendPresence(false);
+      return;
+    }
+    if (next !== 'active') return;
+    this.sendPresence(true);
     const s = this.store.get();
     if (s.state !== 'connected' || Date.now() - this.lastMessageAt > STALE_MS) this.reconnectNow();
   };
@@ -783,6 +818,7 @@ export class Connection {
           ...(quietPatch(msg) ?? {}),
         });
         this.emit('welcome');
+        this.sendPresence();
         // Home and Chats: fetched on every (re)connect, then kept fresh by the server's pushes
         this.requestConversations();
         this.requestAlerts();
@@ -848,6 +884,12 @@ export class Connection {
       case 'voice_sample':
       case 'voice_set':
         this.emit('voice', msg);
+        break;
+      case 'popup':
+        this.emit('popup', msg);
+        break;
+      case 'notify_rules':
+        this.emit('notifyRules', msg);
         break;
       case 'volume': {
         const v = asVolume(msg);

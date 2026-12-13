@@ -116,3 +116,51 @@ async def fish_use(request: Request):
 async def fish_current(request: Request):
     _allowed(request)
     return await fish_voices.current()
+
+
+# ---------------- notifications: how each source tells you (notify_rules.py), admin PIN needed ----------------
+
+import notify_rules
+
+
+def _notify_state(request: Request) -> dict:
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or "localhost:8765"
+    local = host.startswith(("localhost", "127.", "192.168.", "10."))
+    return {"sources": notify_rules.sources(), "url": f"{'http' if local else 'https'}://{host}/api/notify",
+            "token": notify_rules.token()}
+
+
+@router.get("/api/admin/notify", include_in_schema=False)
+async def notify_state(request: Request):
+    _allowed(request)
+    return _notify_state(request)
+
+
+@router.post("/api/admin/notify/rule", include_in_schema=False)
+async def notify_rule(request: Request):
+    _allowed(request)
+    b = await request.json()
+    try:
+        notify_rules.set_rule(b.get("key"), b.get("speak"), b.get("popup"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return _notify_state(request)
+
+
+@router.post("/api/admin/notify/token", include_in_schema=False)
+async def notify_token(request: Request):
+    """A new webhook key: anything using the old one stops working."""
+    _allowed(request)
+    notify_rules.token(new=True)
+    return _notify_state(request)
+
+
+@router.post("/api/admin/notify/test", include_in_schema=False)
+async def notify_test(request: Request):
+    """Send a test notification from one source, through its rule (pop-ups and speaking)."""
+    _allowed(request)
+    b = await request.json()
+    key = str(b.get("key") or "")
+    app = key.split(":", 1)[1] if key.startswith("app:") else key
+    item = notify_rules.incoming(app or "test", "Test notification", f"This is how {notify_rules.label(key)} reaches you.")
+    return {"ok": bool(item)}

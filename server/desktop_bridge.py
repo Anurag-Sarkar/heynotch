@@ -41,6 +41,7 @@ import automations
 import morning
 import meeting_notes
 import robot
+import notify_rules
 
 router = APIRouter()
 RESULT_LIMIT = 8000          # characters of tool output passed back to Haiku
@@ -300,6 +301,7 @@ class Client:
         self.tools: dict = {}            # exposed name -> (real name, definition for Haiku, timeout s)
         self.tracking: dict = {}         # computers: their folder rules and running jobs (for Home in the apps)
         self.last_input = 0.0            # computers: when he last touched its keyboard / mouse (it reports "presence")
+        self.open = self.kind != "desktop"   # phones / browsers: Notch is open in front (they report "presence")
         self.tool_at = 0.0               # when Notch last ran a tool on it
         self.set_tools(hello.get("tools") or [])
 
@@ -743,6 +745,46 @@ if _volume_changed not in volume.listeners:
 
 def _alert_added(item: dict):
     _broadcast({"type": "alert", **item})
+    _popup(item)
+
+
+def in_use() -> list:
+    """The apps he's using right now: the computer he's at, and phones / browsers with Notch open in front.
+    If none of them is (he's away from everything), every app, so nothing is missed."""
+    out = [c for c in _clients.values() if c.kind != "desktop" and c.open]
+    at = at_computer()
+    if at:
+        out.insert(0, at)
+    return out or list(_clients.values())
+
+
+def _popup(item: dict):
+    """A pop-up for a new alert on the apps its source's rule says (notify_rules.py). Approvals have their own (they
+    need an answer), and quiet hours keep everything but urgent ones in the Alerts list."""
+    if item.get("kind") == "approval" or item.get("quiet") or not _clients:
+        return
+    key = item.get("source") or item.get("kind")
+    mode = notify_rules.popup(key)
+    if mode == "off":
+        return
+    targets = list(_clients.values()) if mode == "all" else in_use()
+    msg = {"type": "popup", "id": item.get("id"), "kind": item.get("kind"), "source": key,
+           "app": item.get("app") or notify_rules.label(key), "title": item.get("title", ""), "text": item.get("text", ""),
+           "computer": item.get("computer") or ""}
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    for c in targets:
+        loop.create_task(_safe_send(c, msg))
+
+
+def _rules_changed():
+    _broadcast({"type": "notify_rules", "sources": notify_rules.sources()})
+
+
+if _rules_changed not in notify_rules.listeners:
+    notify_rules.listeners.append(_rules_changed)
 
 
 if _alert_added not in alerts.listeners:
@@ -1100,6 +1142,9 @@ async def client_ws(ws: WebSocket):
                 c.set_tools(msg.get("tools") or [])
                 activity.log("session", f"{c.label}: tool list updated ({len(c.tools)} tools)")
             elif kind == "presence":                 # a computer: he touched its keyboard / mouse `idle` s ago
+                if c.kind != "desktop":              # a phone / browser: is Notch open in front? (for pop-ups)
+                    c.open = bool(msg.get("open", True))
+                    continue
                 try:
                     _touched(c, float(msg.get("idle") or 0))
                 except (TypeError, ValueError):
@@ -1161,6 +1206,15 @@ async def client_ws(ws: WebSocket):
                 await c.send({"type": "volume", **volume.info()})
             elif kind in ("voices", "voice_sample", "voice_set"):   # pick Notch's Fish Audio voice (fish_voices.py)
                 asyncio.create_task(_voices(c, kind, msg))
+            elif kind in ("notify_rules", "notify_rule_set"):     # how each source tells him (notify_rules.py)
+                out = {"type": "notify_rules"}
+                if kind == "notify_rule_set":
+                    try:
+                        notify_rules.set_rule(msg.get("key"), msg.get("speak"), msg.get("popup"))
+                        out["ok"] = True
+                    except ValueError as e:
+                        out["error"] = str(e)
+                await c.send({**out, "sources": notify_rules.sources()})
     except WebSocketDisconnect:
         pass
     except Exception as e:

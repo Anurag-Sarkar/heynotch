@@ -4,6 +4,7 @@ import { useCallback, useState } from 'react';
 import { View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ActionSheetHost } from '../components/Sheet';
+import { PopupBanner } from '../components/PopupBanner';
 import { TabBar, type TabKey } from '../components/TabBar';
 import { Toast } from '../components/Toast';
 import { connection } from '../connection';
@@ -101,6 +102,7 @@ export function MainScreen({ onUnpair }: { onUnpair: () => void }) {
         />
       ) : null}
       <Toast bottom={showTabs ? 54 + Math.max(insets.bottom - 4, 6) + 12 : Math.max(insets.bottom, 10) + 74} />
+      <PopupBanner onOpen={() => go('home')} />
       <ActionSheetHost />
     </View>
   );
