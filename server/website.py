@@ -1,5 +1,6 @@
-"""The public website at heynotch.in: what Notch is, create an account, sign in, and your account page (your robots,
-adding one with the code on its screen, adding a computer, your devices).
+"""The public website at heynotch.in: what Notch is, create an account, sign in, your account page (your robots,
+adding one with the code on its screen, adding a computer, your devices), and Notch on the web at /app/ (Notch
+Desktop's window in a browser: chats, Home, alerts, reminders, robot controls; desktop/web/notch-web.js).
 
 The same server answers notch.heynotch.in (the robot, the apps, the admin pages). Requests for the website's addresses
 (SITE_HOSTS) only ever reach the pages in server/site/ and the account API (/api/account/...): nothing else on this
@@ -8,17 +9,21 @@ server (the control panel, admin pages, robot and app connections) can be reache
 import os
 from pathlib import Path
 
-from starlette.responses import FileResponse, PlainTextResponse, RedirectResponse
+from starlette.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse
 
 SITE_DIR = Path(__file__).parent / "site"
+APP_DIR = Path(__file__).parent.parent / "desktop" / "src" / "renderer"     # Notch on the web = Notch Desktop's window
+WEB_SHIM = Path(__file__).parent.parent / "desktop" / "web" / "notch-web.js"   # ... talking to the server, not to an app
+APP_FILES = {"/app/app.js": APP_DIR / "app.js", "/app/styles.css": APP_DIR / "styles.css", "/app/notch-web.js": WEB_SHIM}
 SITE_HOSTS = {h.strip().lower() for h in os.getenv("SITE_HOSTS", "heynotch.in,www.heynotch.in").split(",") if h.strip()}
 MAIN_HOST = next((h for h in sorted(SITE_HOSTS, key=len) if not h.startswith("www.")), "")
 
 PAGES = {"/": "index.html", "/login": "account.html", "/signup": "account.html", "/account": "account.html"}
 FILES = {"/site.css": "site.css", "/site.js": "site.js", "/favicon.png": "favicon.png", "/favicon.ico": "favicon.png"}
-API = (  # the account API, as the website uses it
+API = (  # the account API, as the website and the web app use it
     "/api/account/signup", "/api/account/login", "/api/account/logout", "/api/account/me", "/api/account/claim",
-    "/api/account/release", "/api/account/computer-code", "/api/account/devices/",
+    "/api/account/release", "/api/account/computer-code", "/api/account/devices/", "/api/account/device-token",
+    "/api/account/robot-ticket", "/api/pair",
 )
 
 HEADERS = {
@@ -47,12 +52,22 @@ class SiteMiddleware:
     async def __call__(self, scope, receive, send):
         if scope["type"] not in ("http", "websocket") or _host(scope) not in SITE_HOSTS:
             return await self.app(scope, receive, send)
-        if scope["type"] == "websocket":                     # robots and apps connect at notch.heynotch.in
+        if scope["type"] == "websocket":                     # robots connect at notch.heynotch.in
+            if scope["path"] == "/client":                   # the web app's live connection (a signed-in device)
+                return await self.app(scope, receive, send)
             return await send({"type": "websocket.close", "code": 4404})
         host, path = _host(scope), scope["path"]
         if host.startswith("www.") and MAIN_HOST:            # www.heynotch.in -> heynotch.in
             q = scope.get("query_string", b"").decode("latin-1")
             resp = RedirectResponse(f"https://{MAIN_HOST}{path}" + (f"?{q}" if q else ""), 301)
+        elif path == "/app":
+            resp = RedirectResponse("/app/", 302)
+        elif path == "/app/":                                # Notch on the web: the desktop window + the browser API
+            html = (APP_DIR / "index.html").read_text(encoding="utf-8")
+            html = html.replace('<script src="app.js"></script>', '<script src="notch-web.js"></script>\n  <script src="app.js"></script>', 1)
+            resp = HTMLResponse(html, headers={"cache-control": "no-cache"})
+        elif path in APP_FILES:
+            resp = FileResponse(APP_FILES[path], headers={"cache-control": "no-cache"})
         elif path in PAGES:
             resp = FileResponse(SITE_DIR / PAGES[path], headers={"cache-control": "no-cache"})
         elif path in FILES:

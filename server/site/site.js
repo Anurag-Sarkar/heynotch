@@ -67,7 +67,7 @@
   if (path === '/') {
     if (session()) {
       const nav = $('nav');
-      nav.replaceChildren(el('a', { class: 'btn primary', href: '/account' }, 'Your account'));
+      nav.replaceChildren(el('a', { class: 'btn', href: '/account' }, 'Your account'), el('a', { class: 'btn primary', href: '/app/' }, 'Open Notch'));
     }
     return;
   }
@@ -75,7 +75,7 @@
   // ---------------- sign in / create account ----------------
   const signOut = $('signOut');
   if (path === '/login' || path === '/signup') {
-    if (session()) { location.replace('/account'); return; }
+    if (session()) { location.replace('/app/'); return; }
     const create = path === '/signup';
     $('auth').hidden = false;
     document.title = create ? 'Create your Notch account' : 'Sign in to Notch';
@@ -110,7 +110,7 @@
           body: { email, password, name: 'Website', kind: 'web' },
         });
         localStorage.setItem(KEY, r.session);
-        location.replace('/account');
+        location.replace('/app/');                  // straight into Notch on the web
       } catch (x) {
         err.textContent = x.message;
         go.disabled = false;

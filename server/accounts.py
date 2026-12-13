@@ -389,6 +389,20 @@ def robots_of(acc_id) -> list:
     return [_robot_view(r) for r in _robots() if acc_id and r.get("account") == acc_id]
 
 
+class DeviceBody(BaseModel):
+    name: str = "Browser"
+    kind: str = "browser"
+
+
+@router.post("/api/account/device-token")
+async def device_token(body: DeviceBody, request: Request):
+    """Signed in on the website: make this browser one of the account's devices (the web app's live connection)."""
+    import desktop_bridge
+    acc = _session_account(request)
+    token, dev = desktop_bridge.add_device(body.name, body.kind if body.kind in ("browser", "phone") else "browser", acc["id"])
+    return {"token": token, "device_id": dev["id"], "account": _public(acc), "url": public_url(request)}
+
+
 @router.post("/api/account/computer-code")
 async def computer_code(request: Request):
     import desktop_bridge

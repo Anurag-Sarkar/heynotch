@@ -143,7 +143,7 @@ def add_device(name: str, kind: str, account) -> tuple:
     token = secrets.token_urlsafe(32)
     now = time.time()
     dev = {"id": "d_" + secrets.token_hex(5), "name": str(name or "").strip()[:60] or "Device",
-           "kind": kind if kind in ("phone", "desktop") else "phone",
+           "kind": kind if kind in ("phone", "desktop", "browser") else "phone",
            "token_hash": _hash(token), "created": now, "last_seen": now, "account": account}
     _save_devices(_devices() + [dev])
     activity.log("session", f"paired a new {dev['kind']}: {dev['name']}")

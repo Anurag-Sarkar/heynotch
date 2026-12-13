@@ -367,7 +367,7 @@ async function openPairing() {
   const shown = /^\d{6}$/.test(r.code) ? `${r.code.slice(0, 3)} ${r.code.slice(3)}` : r.code;
   showModal(`<h2>Add a phone or computer</h2>
     <p><b>Phone:</b> open the Notch app and tap <b>Scan code</b>.<br><b>Computer:</b> open Notch Desktop and type the code.</p>
-    <img class="qr" src="${r.qr}" alt="Pairing code">
+    ${r.qr ? `<img class="qr" src="${r.qr}" alt="Pairing code">` : ''}
     <div class="code">${esc(shown)}</div>
     <div class="hint">Works once, for 10 minutes.</div>
     <div class="actions"><button class="btn" data-x>Done</button></div>`);
@@ -444,7 +444,10 @@ function robotRows() {
 }
 
 const RENDER = {
-  general: () => `<h1>General</h1><p class="lead">How Notch looks and starts.</p>${group('', [
+  general: () => (S.web ? `<h1>General</h1><p class="lead">How Notch looks here.</p>${group('', [
+    row('Appearance', '', seg('theme', [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']])),
+    row('Notch says typed answers out loud', 'On the robot, when it\'s online.', sw('speakTyped')),
+  ])}${group('Robot', robotRows())}` : `<h1>General</h1><p class="lead">How Notch looks and starts.</p>${group('', [
     row('Appearance', '', seg('theme', [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']])),
     row('Start when I log in', 'Opens quietly in the menu bar.', sw('openAtLogin')),
     row('Notch says typed answers out loud', 'On the robot, when it\'s online.', sw('speakTyped')),
@@ -459,7 +462,7 @@ const RENDER = {
       txt('pill.shortcut', S.platform === 'darwin' ? 'Alt+Z' : 'Control+Alt+Space')),
     row('Snip and ask', `Drag a box around anything on screen, then ask about it${S.snipShortcut ? ` (now ${esc(S.snipShortcut)})` : ' (not set: that key is taken)'}. Empty = ${S.platform === 'darwin' ? 'Alt+Shift+Z (Option+Shift+Z)' : 'Control+Alt+Shift+Space'}.`,
       txt('pill.snipShortcut', S.platform === 'darwin' ? 'Alt+Shift+Z' : 'Control+Alt+Shift+Space')),
-  ])}`,
+  ])}`),
   whatsapp: () => {
     const w = waState || {};
     const state = !w.available ? 'Not available in this copy of Notch Desktop.'
@@ -495,12 +498,12 @@ const RENDER = {
   },
   pairing: () => (connected() ? `<h1>Account &amp; devices</h1><p class="lead">Your Notch account, and the phones, computers and robot in it.</p>
     ${group('Account', [row(S.settings.account ? `Signed in as <b>${esc(S.settings.account.email)}</b>` : 'Connected without an account',
-      S.settings.account ? 'This computer is one of your account\'s devices.' : (S.settings.token ? 'Paired with a code.' : 'The server\'s own computer, before accounts.'),
+      S.settings.account ? `This ${S.web ? 'browser' : 'computer'} is one of your account's devices.` : (S.settings.token ? 'Paired with a code.' : 'The server\'s own computer, before accounts.'),
       '<button class="btn" id="sSignOut">Sign out</button>')])}
     ${group('', [row('Add a device', 'Shows a code for a new phone or computer. Your robot can also give you one: "Hey Notch, pair a new device".', '<button class="btn primary" id="sPair">Add a device</button>'),
       row('Set up a new Notch', 'Finds a robot nearby over Bluetooth, gives it your Wi-Fi and adds it to your account. No code.', '<button class="btn" id="sBle">Set up</button>')])}
     <div class="group-title">Paired devices</div><div class="group" id="sDevices"><div class="row"><div class="grow sub">Loading…</div></div></div>
-    ${connectGroup()}` : `<h1>Account &amp; devices</h1><p class="lead">Sign in to your Notch account. This computer joins it, and Notch can use it.</p>
+    ${S.web ? '' : connectGroup()}` : `<h1>Account &amp; devices</h1><p class="lead">Sign in to your Notch account. This computer joins it, and Notch can use it.</p>
     <div id="sSignBox">${signInForm('s')}</div>
     <details class="adv"><summary>Use a pairing code instead</summary>${connectGroup()}</details>`),
   abilities: () => {
@@ -581,7 +584,8 @@ function openSettings(which) {
 function renderSettings() {
   if (view === 'auto') { renderAutomations(); return; }
   if ($('#settings').hidden) return;
-  const list = SECTIONS.filter(([k]) => (k !== 'permissions' || S.platform === 'darwin'));
+  const WEB_SECTIONS = ['general', 'alerts', 'pairing', 'about'];      // Notch on the web: nothing that needs a computer
+  const list = SECTIONS.filter(([k]) => (S.web ? WEB_SECTIONS.includes(k) : (k !== 'permissions' || S.platform === 'darwin')));
   $('#snav').innerHTML = list.map(([k, l]) => `<button class="s ${k === section ? 'on' : ''}" data-s="${k}">${l}</button>`).join('');
   $$('#snav [data-s]').forEach((b) => { b.onclick = () => { section = b.dataset.s; renderSettings(); $('.scontent').scrollTop = 0; }; });
   const keep = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.key : null;
@@ -903,7 +907,7 @@ function drawQuick() {
   const rec = m && (m.stage === 'recording' || m.stage === 'starting');
   const busy = m && !rec && !['done', 'error'].includes(m.stage);
   const muted = !!(st.robot && st.robot.muted);
-  const chips = [`<button class="qa" data-qa="snip" title="Drag a box around anything on screen, then ask Notch about it">${QI.snip}Snip and ask${S.snipShortcut ? `<kbd>${esc(keyLabel(S.snipShortcut))}</kbd>` : ''}</button>`];
+  const chips = S.web ? [] : [`<button class="qa" data-qa="snip" title="Drag a box around anything on screen, then ask Notch about it">${QI.snip}Snip and ask${S.snipShortcut ? `<kbd>${esc(keyLabel(S.snipShortcut))}</kbd>` : ''}</button>`];
   if (S.meetingsAvailable) {
     chips.push(rec ? `<button class="qa on" data-qa="meetStop" title="Stop and write it up"><i class="recdot"></i>Stop recording · ${mmss(m.seconds)}</button>`
       : busy ? `<button class="qa" disabled><span class="spin"></span>${esc(meetingWord(m))}</button>`
@@ -1235,7 +1239,7 @@ async function bleLook(manual = false) {
 
 // on its own: at start and when the window comes to the front, at most every 2 minutes, only while no robot is online
 function bleAuto() {
-  if (S.selftest || !navigator.bluetooth || ble.found || ble.scanning || Date.now() - ble.lastScan < 120000) return;
+  if (S.selftest || S.web || !navigator.bluetooth || ble.found || ble.scanning || Date.now() - ble.lastScan < 120000) return;
   if (connected() && S.status && S.status.deviceOnline) return;
   bleLook(false);
 }
@@ -1443,7 +1447,7 @@ async function afterSignIn() {
   if (view === 'home') renderHome();
   welcomeStep = home.robots && !home.robots.length ? 'connect' : '';
   renderWelcome();
-  if (welcomeStep === 'connect' && !S.selftest) bleLook(false);     // look for it straight away
+  if (welcomeStep === 'connect' && !S.selftest && !S.web) bleLook(false);     // look for it straight away (a browser needs a click)
 }
 
 // ---------------- welcome: a computer that isn't signed in sees only this ----------------
@@ -1459,8 +1463,10 @@ function renderWelcome() {
   if (!step) { if (el) el.remove(); document.body.classList.remove('welcoming'); return; }
   if (!el) { el = document.createElement('div'); el.id = 'welcome'; el.className = 'welcome'; document.body.appendChild(el); }
   document.body.classList.add('welcoming');
-  if (el.dataset.step === step) return;                       // keep what he's typing
+  const why = (step === 'in' || step === 'up') && S.settings.token && S.status.state === 'refused' ? (S.status.error || '') : '';
+  if (el.dataset.step === step && el.dataset.why === why) return;   // keep what he's typing
   el.dataset.step = step;
+  el.dataset.why = why;
   const top = '<div class="wdrag"></div><div class="wbox"><span class="mark xl" aria-hidden="true"><i></i><i></i></span>';
   const email = S.settings.account && S.settings.account.email;
   if (step === 'wait') {
@@ -1472,7 +1478,7 @@ function renderWelcome() {
     el.innerHTML = `${top}<div class="wstep">Step 2 of 2</div>
       <h1 class="wtitle">${found ? 'Found your Notch' : 'Connect your Notch'}</h1>
       <p class="wlead">${found ? `<b>${esc(ble.found.name)}</b> is nearby. Notch Desktop gives it your Wi-Fi and adds it to your account: the Wi-Fi password is all you type.`
-        : 'Turn your Notch on and keep it close to this computer. Its screen says <b>Set me up in Notch app</b>.'}</p>
+        : `Turn your Notch on and keep it close to this computer. Its screen says <b>Set me up in Notch app</b>.${S.web && !navigator.bluetooth ? ' Setting it up needs Bluetooth: use Chrome, or Notch Desktop on your computer.' : ''}`}</p>
       <button class="btn primary wide" id="obFind">${found ? 'Set it up' : 'Find my Notch'}</button>
       <button class="link wskip" id="obSkip">Skip for now</button>
       ${email ? `<div class="wfoot">Signed in as ${esc(email)}</div>` : ''}</div>`;
@@ -1484,14 +1490,13 @@ function renderWelcome() {
   el.innerHTML = `${top}<div class="wstep">${up ? 'Step 1 of 2' : '&nbsp;'}</div>
     <h1 class="wtitle">${up ? 'Make your Notch account' : 'Welcome to Notch'}</h1>
     <p class="wlead">${up ? 'One account for your Notch, and every computer and phone you use with it.'
-      : 'Sign in to connect this computer to your Notch. Then it can open apps, find files and do things here when you ask.'}</p>
+      : S.web ? 'Sign in to your Notch: your chats, Home, reminders and the robot, from any browser.' : 'Sign in to connect this computer to your Notch. Then it can open apps, find files and do things here when you ask.'}</p>
     <div class="wseg"><button data-signmode="in" class="${up ? '' : 'on'}">Sign in</button><button data-signmode="up" class="${up ? 'on' : ''}">Create account</button></div>
     <input id="obEmail" type="email" placeholder="Email" autocomplete="username" spellcheck="false" value="${esc(signDraft)}">
     ${pwField('obPass', `placeholder="${up ? 'Password (8 characters or more)' : 'Password'}" autocomplete="${up ? 'new-password' : 'current-password'}"`)}
-    <div class="serr" id="obErr" hidden></div>
+    <div class="serr" id="obErr"${why ? '' : ' hidden'}>${esc(why)}</div>
     <button class="btn primary wide" id="obGo">${up ? 'Create account' : 'Sign in'}</button>
-    <div class="wfoot">Server: <span id="obHost">${esc(hostOf(signAt()))}</span> <button class="link" data-signserver>Change</button>
-      · <button class="link" id="obCode">Have a pairing code?</button></div>
+    <div class="wfoot">${S.web ? '' : `Server: <span id="obHost">${esc(hostOf(signAt()))}</span> <button class="link" data-signserver>Change</button> · `}<button class="link" id="obCode">Have a pairing code?</button></div>
     <div class="wcode" id="obCodeBox" hidden><input id="obCodeIn" placeholder="6-digit code" inputmode="numeric" autocomplete="one-time-code" maxlength="9"><button class="btn" id="obCodeGo">Connect</button></div></div>`;
   bindSignIn(el, 'ob', () => { el.dataset.step = ''; renderWelcome(); });
   bindEyes(el);
@@ -1973,6 +1978,7 @@ function renderAutomations() {
 (async function start() {
   S = await notch.state();
   document.body.classList.add(`platform-${S.platform}`);
+  if (S.web) { document.body.classList.add('web'); document.title = 'Notch'; }
   setSide(store.get('notchSideOff', '0') === '1', false);
   renderAll();
   show('home');

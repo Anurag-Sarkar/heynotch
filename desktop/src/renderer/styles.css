@@ -55,6 +55,10 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 }
 .platform-win32 .bar { padding: 0 150px 0 18px; height: 44px; }
 .platform-linux .bar { padding-left: 18px; }
+/* Notch on the web: no window buttons to make room for, no computer-only sections */
+.web .bar { padding-left: 18px; -webkit-app-region: none; }
+.web [data-view="files"] { display: none !important; }
+.web .welcome .wdrag { display: none; }
 .bar-left { display: flex; align-items: center; gap: 9px; }
 .title { font-weight: 600; letter-spacing: -.01em; }
 .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ink3); }
