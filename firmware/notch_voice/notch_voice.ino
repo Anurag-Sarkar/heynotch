@@ -41,8 +41,9 @@
 #include "led.h"        // status light on the RGB LED (GPIO 48)
 
 // ---------- your network: in secrets.h (not in git; copy secrets.example.h to secrets.h) ----------
-#include "secrets.h"     // WIFI_SSID, WIFI_PASS, SERVER_IP
+#include "secrets.h"     // WIFI_SSID, WIFI_PASS, SERVER_IP, SERVER_HOST, ROBOT_TOKEN
 const uint16_t SERVER_PORT = 8765;
+#include "cloud_ca.h"    // root certificates for the website (wss://SERVER_HOST)
 // -------------------------------------------------------------------------------------------------
 
 #define PIN_I2S_SCK  7
@@ -75,7 +76,11 @@ void speakerBegin(uint32_t rate) {
     Serial.println("Speaker I2S init failed - check wiring");
   spkRate = rate;
 }
-WebSocketsClient ws;
+// Two connections, made once and never re-pointed (re-pointing one leaks a little memory every time):
+// home = ws://SERVER_IP:8765 on the home network, cloud = wss://SERVER_HOST through Cloudflare when away.
+// `ws` is the one in use; only that one runs. See serverBegin() / serverWatch().
+WebSocketsClient wsHome, wsCloud;
+WebSocketsClient* ws = &wsHome;
 
 int32_t raw[FRAME];
 int16_t pcm[FRAME];
@@ -247,7 +252,7 @@ void alarmStop(const char* why) {
   alarmOn = false;
   Serial.printf("[alarm] stopped (%s)\n", why);
   eyesMood(MOOD_HAPPY, 2000);
-  if (connected) ws.sendTXT("{\"type\":\"alarm_stopped\"}");
+  if (connected) ws->sendTXT("{\"type\":\"alarm_stopped\"}");
 }
 
 void alarmTick() {
@@ -391,7 +396,7 @@ void startRecording() {
   char msg[112];
   snprintf(msg, sizeof(msg), "{\"type\":\"start\",\"mode\":\"%s\"%s}", MODE_NAMES[mode],
            !wakeSession ? "" : wakePreroll ? ",\"wake\":true,\"preroll\":true" : ",\"wake\":true,\"preroll\":false");
-  ws.sendTXT(msg);
+  ws->sendTXT(msg);
   recording = true;
   recStart = millis();
   peak = 0;
@@ -406,7 +411,7 @@ void stopRecording() {
   recording = false;
   if (wakeSession) { wakeSession = false; mode = modeBeforeWake; }   // back to what you were in
   eyesMood(mode == CMD ? MOOD_THINKING : MOOD_NEUTRAL, mode == CMD ? 8000 : 0);
-  ws.sendTXT("{\"type\":\"end\"}");
+  ws->sendTXT("{\"type\":\"end\"}");
   Serial.printf(mode == CMD ? "Sent %.1f s of audio (peak level %ld). Waiting for text...\n"
                             : "Stopped after %.1f s (peak %ld).\n",
                 (millis() - recStart) / 1000.0, (long)peak);
@@ -417,7 +422,7 @@ void sendStatus() {
   snprintf(m, sizeof(m), "{\"type\":\"status\",\"fw\":\"%s\",\"rssi\":%d,\"uptime\":%lu,\"heap\":%u,\"muted\":%s,\"ip\":\"%s\"}",
            FW_VERSION, (int)WiFi.RSSI(), (unsigned long)(millis() / 1000), (unsigned)ESP.getFreeHeap(),
            micMuted ? "true" : "false", WiFi.localIP().toString().c_str());
-  ws.sendTXT(m);
+  ws->sendTXT(m);
 }
 
 void setMuted(bool on, bool tell) {
@@ -425,8 +430,70 @@ void setMuted(bool on, bool tell) {
   if (on && recording) stopRecording();          // mid-chat: end it, nothing more goes out
   eyesMood(on ? MOOD_SLEEPY : MOOD_HAPPY, on ? 0 : 1500);
   Serial.println(on ? "Microphone OFF (muted from the app)" : "Microphone ON");
-  if (tell && connected) ws.sendTXT(on ? "{\"type\":\"muted\",\"on\":true}" : "{\"type\":\"muted\",\"on\":false}");
+  if (tell && connected) ws->sendTXT(on ? "{\"type\":\"muted\",\"on\":true}" : "{\"type\":\"muted\",\"on\":false}");
   statusDue = 0;
+}
+
+// ---------- the server connection: home first, the website when away ----------
+// At home the robot talks straight to the PC (fast, no login). If it can't reach it for HOME_TRY_MS (it's at the
+// office, a friend's...) it switches to wss://SERVER_HOST through Cloudflare, sending ROBOT_TOKEN so the server knows
+// it's really your robot. While on the website it checks every few minutes whether home is reachable again, and
+// moves back. Leave SERVER_HOST or ROBOT_TOKEN empty in secrets.h to stay home-only.
+const uint32_t HOME_TRY_MS  = 15000;     // long enough to ride out a server restart without leaving home
+const uint32_t CLOUD_TRY_MS = 30000;     // TLS takes a few seconds; give it time before trying home again
+const uint32_t HOME_PROBE_MS = 300000;   // on the website: look for home every 5 minutes
+bool onCloud = false;
+uint32_t triedAt = 0, probeAt = 0;
+char cloudAuth[160];
+
+bool cloudOn() { return SERVER_HOST[0] && ROBOT_TOKEN[0]; }
+
+void serverUse(bool cloud) {
+  WebSocketsClient* old = ws;
+  onCloud = cloud;
+  ws = cloud ? &wsCloud : &wsHome;
+  if (old != ws) old->disconnect();        // the other one stops (its loop() isn't called any more)
+  triedAt = millis();
+  probeAt = millis() + HOME_PROBE_MS;
+  if (cloud) Serial.printf("[ws] can't reach home, trying the website: wss://%s/ws\n", SERVER_HOST);
+  else       Serial.printf("[ws] trying home: ws://%s:%u/ws\n", SERVER_IP, SERVER_PORT);
+}
+
+void serverSetup() {
+  // Keep-alive: ping the server every 15 s. Two pings unanswered (4 s each) = the link died silently (server
+  // restarted, Wi-Fi blip): drop it and reconnect, instead of sitting "connected" to nothing and ignoring
+  // "Hey Notch" for minutes. The server answers pings by itself.
+  wsHome.begin(SERVER_IP, SERVER_PORT, "/ws");
+  wsHome.onEvent(onWsEvent);
+  wsHome.setReconnectInterval(2000);
+  wsHome.enableHeartbeat(15000, 4000, 2);
+  if (cloudOn()) {
+    configTime(0, 0, "time.cloudflare.com", "pool.ntp.org");   // the certificate check needs today's date
+    snprintf(cloudAuth, sizeof cloudAuth, "X-Robot-Token: %s", ROBOT_TOKEN);
+    wsCloud.beginSslWithCA(SERVER_HOST, 443, "/ws", CLOUD_CA);
+    wsCloud.setExtraHeaders(cloudAuth);
+    wsCloud.onEvent(onWsEvent);
+    wsCloud.setReconnectInterval(5000);
+    wsCloud.enableHeartbeat(15000, 6000, 2);
+  }
+  serverUse(false);
+}
+
+// in loop(): switch between home and the website when the one in use can't connect
+void serverWatch() {
+  if (!cloudOn()) return;
+  uint32_t now = millis();
+  if (connected) {
+    triedAt = now;
+    // on the website and idle: is home reachable again? (a quick TCP knock, 300 ms at most)
+    if (onCloud && !recording && !speaking && (int32_t)(now - probeAt) >= 0) {
+      probeAt = now + HOME_PROBE_MS;
+      WiFiClient knock;
+      if (knock.connect(SERVER_IP, SERVER_PORT, 300)) { knock.stop(); Serial.println("[ws] home is back"); serverUse(false); }
+    }
+    return;
+  }
+  if (now - triedAt > (onCloud ? CLOUD_TRY_MS : HOME_TRY_MS)) serverUse(!onCloud);
 }
 
 void setup() {
@@ -466,13 +533,7 @@ void setup() {
   while (!wifiKeep()) delay(50);
 
   // Server
-  ws.begin(SERVER_IP, SERVER_PORT, "/ws");
-  ws.onEvent(onWsEvent);
-  ws.setReconnectInterval(2000);
-  // Keep-alive: ping the server every 15 s. Two pings unanswered (4 s each) = the link died silently (server
-  // restarted, Wi-Fi blip): drop it and reconnect, instead of sitting "connected" to nothing and ignoring
-  // "Hey Notch" for minutes. The server answers pings by itself.
-  ws.enableHeartbeat(15000, 4000, 2);
+  serverSetup();
 
   Serial.println("Hold BOOT and speak, release to send.");
   Serial.println("Modes: c = command, h = hands-free chat, m = meeting, w = wake-word clips, n = background clips");
@@ -482,7 +543,8 @@ void setup() {
 void loop() {
   wifiKeep();                       // reconnects by itself, with pauses, if Wi-Fi drops
   ledState = !connected ? LED_OFFLINE : speaking ? LED_SPEAK : recording ? LED_LISTEN : LED_IDLE;
-  ws.loop();
+  serverWatch();                    // home first, the website when away
+  ws->loop();
   if (connected && (int32_t)(millis() - statusDue) >= 0) { sendStatus(); statusDue = millis() + 30000; }
 
   // mode letters from the Serial Monitor
@@ -494,7 +556,7 @@ void loop() {
     if (c == 'u') { setMuted(!micMuted, true); continue; }
     if (c == '+' || c == '=' || c == '-') {       // volume: the server changes it (and says a few words at it)
       if (!connected) { Serial.println("Volume: not connected to the server"); continue; }
-      ws.sendTXT(c == '-' ? "{\"type\":\"volume\",\"step\":-1,\"test\":true}"
+      ws->sendTXT(c == '-' ? "{\"type\":\"volume\",\"step\":-1,\"test\":true}"
                           : "{\"type\":\"volume\",\"step\":1,\"test\":true}");
       Serial.println(c == '-' ? "Volume: quieter" : "Volume: louder");
       continue;
@@ -527,7 +589,7 @@ void loop() {
       char m[192];
       snprintf(m, sizeof(m), "{\"type\":\"wake\",\"score\":%.2f,\"db\":%.0f,\"min_db\":%.0f,\"result\":\"%s\"}",
                sc, lvl, wakeMinDb, why ? why : "ok");
-      ws.sendTXT(m);
+      ws->sendTXT(m);
     }
     if (why) woke = false;
   }
@@ -539,7 +601,7 @@ void loop() {
     snprintf(m, sizeof(m), "{\"type\":\"wake_score\",\"score\":%.2f,\"db\":%.0f,\"th\":%.2f,\"listening\":%s}",
              wakePeak, prerollLevelDb(5), wakeThreshold, (!recording && !speaking && wakeOn) ? "true" : "false");
     wakePeak = 0;
-    ws.sendTXT(m);
+    ws->sendTXT(m);
   }
   // safety net: "speaking" but no sound for a while after the last word played (a lost "audio_end")
   if (speaking && (int32_t)(millis() - playUntilMs) > 4000 && millis() - lastAudioMs > 4000) {
@@ -555,7 +617,7 @@ void loop() {
     mode = LIVE;
     wakeSession = true;
     startRecording();
-    if (wakePreroll) prerollSend([](const int16_t* p, int n) { ws.sendBIN((uint8_t*)p, n * sizeof(int16_t)); });
+    if (wakePreroll) prerollSend([](const int16_t* p, int n) { ws->sendBIN((uint8_t*)p, n * sizeof(int16_t)); });
     else { prerollPos = 0; prerollFull = false; }   // drop it: only what you say after the beep counts
     playChime();                          // "I'm listening" - talk after this
   }
@@ -576,7 +638,7 @@ void loop() {
       speaking = false;
       eyesSpeaking(false);
       playUntilMs = millis();             // stop waiting for the rest of the reply to play
-      ws.sendTXT("{\"type\":\"interrupt\"}");
+      ws->sendTXT("{\"type\":\"interrupt\"}");
       Serial.println("Interrupted.");
     } else {
       stopRecording();                    // tap while quiet: end the chat
@@ -595,7 +657,7 @@ void loop() {
         eyesSpeaking(false);
         speakEndMs = millis();
         playUntilMs = millis();
-        ws.sendTXT("{\"type\":\"interrupt\"}");
+        ws->sendTXT("{\"type\":\"interrupt\"}");
       }
       startRecording();
     }
@@ -624,7 +686,7 @@ void loop() {
                        || millis() - speakEndMs < echoTail;
   if (recording) {
     if (echo) memset(pcm, 0, n * sizeof(int16_t));
-    ws.sendBIN((uint8_t*)pcm, n * sizeof(int16_t));
+    ws->sendBIN((uint8_t*)pcm, n * sizeof(int16_t));
   } else if (!echo) {
     prerollAdd(pcm, n);                                        // remember the last 1.5 s
     if (!speaking && !micMuted && (mode == CMD || mode == LIVE)) wakeFeed(pcm, n);   // listen for "Hey Notch"

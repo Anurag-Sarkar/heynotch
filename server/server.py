@@ -22,6 +22,7 @@ Device protocol on /ws:
 import config  # first: loads .env and moves file output into data/
 
 import asyncio
+import hmac
 import json
 import re
 import random
@@ -589,12 +590,18 @@ async def finish_meeting(path: str):
 
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
-    # The robot has no login, so it may only connect straight over the home network. Anything that came through a
-    # proxy or tunnel (the website, e.g. Cloudflare) is turned away: otherwise anyone online could talk to Notch as you.
+    # On the home network the robot connects straight here, no login. Through the website (the Cloudflare tunnel) it
+    # must send the secret ROBOT_TOKEN from .env (firmware secrets.h): otherwise anyone online could talk to Notch as
+    # you. No ROBOT_TOKEN set = the robot only works at home.
     if any(h in ws.headers for h in ("x-forwarded-for", "x-real-ip", "forwarded", "cf-connecting-ip", "cf-ray")):
-        activity.log("warn", "robot connection from the internet refused (it only works on the home network)")
-        await ws.close(code=4403)
-        return
+        want = os.getenv("ROBOT_TOKEN", "").strip()
+        got = ws.headers.get("x-robot-token", "").strip()
+        if not want or not hmac.compare_digest(got.encode(), want.encode()):
+            activity.log("warn", "robot connection from the internet refused (" +
+                         ("ROBOT_TOKEN isn't set, so the robot only works at home" if not want else "wrong or missing robot token") + ")")
+            await ws.close(code=4403)
+            return
+        activity.log("session", "robot connected through the website (away from home)")
     await ws.accept()
     print("device connected")
     robot.connected(True)
