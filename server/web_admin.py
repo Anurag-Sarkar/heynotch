@@ -104,9 +104,10 @@ async def delete_server(name: str, request: Request):
     return {"removed": name}
 
 
-@router.get("/mcp", response_class=HTMLResponse)
+@router.get("/mcp", include_in_schema=False)
 async def page():
-    return PAGE
+    from fastapi.responses import RedirectResponse
+    return RedirectResponse("/admin#apps", 302)            # replaced by the admin page
 
 
 PAGE = """<!DOCTYPE html>
@@ -273,9 +274,10 @@ async def claude_job_log(job_id: int, request: Request):
         return {"text": f"Job {job_id}: {j['status'] if j else 'not found'} (no log yet)"}
 
 
-@router.get("/activity", response_class=HTMLResponse)
+@router.get("/activity", include_in_schema=False)
 async def activity_page():
-    return ACTIVITY_PAGE
+    from fastapi.responses import RedirectResponse
+    return RedirectResponse("/admin#activity", 302)        # replaced by the admin page
 
 
 ACTIVITY_PAGE = """<!DOCTYPE html>

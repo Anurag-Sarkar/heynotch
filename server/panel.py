@@ -28,9 +28,12 @@ router = APIRouter()
 STARTED = time.time()
 
 
-@router.get("/", response_class=HTMLResponse)
+@router.get("/", include_in_schema=False)
 async def home():
-    return PANEL
+    """The old control website was replaced by the admin page (/admin, server/admin/). Its HTML (PANEL) stays below
+    for reference; its APIs are what the admin page uses."""
+    from fastapi.responses import RedirectResponse
+    return RedirectResponse("/admin", 302)
 
 
 @router.get("/api/panel/overview")

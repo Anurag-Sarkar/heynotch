@@ -54,6 +54,9 @@ _sess = None
 _lock = threading.Lock()
 _status = "not loaded"
 _scores: dict = {}              # recording id -> score (for the website)
+_embv: dict = {}                # recording id -> its fingerprint (to spot recordings already added as samples)
+MANUAL_DIR = os.path.join(SAMPLES, "manual")   # audio of the samples you added by hand ("This is me")
+SAME = 0.999                    # a recording whose fingerprint matches a stored sample this closely IS that sample
 _plock = threading.Lock()       # profile file read-modify-write
 _cache = {"mtime": None, "prof": None}
 
@@ -277,16 +280,25 @@ async def state(request: Request):
     items = list(reversed(recordings.load()))
     if enrolled():
         def fill():
+            m = _mean()
             for it in items:
-                if it["id"] not in _scores:
-                    pcm = _recording_pcm(it["id"])
-                    _scores[it["id"]] = score(pcm) if pcm else None
+                rid = it["id"]
+                if rid not in _embv:
+                    pcm = _recording_pcm(rid)
+                    _embv[rid] = embed(pcm) if pcm else None
+                if rid not in _scores:
+                    v = _embv.get(rid)
+                    _scores[rid] = None if v is None or m is None else float(np.dot(v, m))
+            _mark_samples(items)
         await asyncio.to_thread(fill)
     for it in items:
         it["score"] = _scores.get(it["id"])
+        it.setdefault("sample", False)
     auto = [{k: v for k, v in a.items() if k != "emb"} for a in reversed(_profile().get("auto", []))]
+    meta = _manual_meta(json.loads(json.dumps(_profile())))
+    manual = [{"key": m.get("id") or f"#{i}", "index": i, **m} for i, m in enumerate(meta)][::-1]
     return {"status": _status, "enrolled": enrolled(), "mode": config.VOICE_ID,
-            "threshold": config.VOICE_ID_THRESHOLD, "items": items, "auto": auto,
+            "threshold": config.VOICE_ID_THRESHOLD, "items": items, "auto": auto, "manual": manual,
             "auto_on": config.VOICE_ID_AUTO, "best": config.VOICE_ID_AUTO_BEST, "medium": config.VOICE_ID_AUTO_MEDIUM}
 
 
@@ -304,19 +316,55 @@ async def enroll(request: Request):
     return {"ok": added > 0, "added": added, "skipped": skipped, "enrolled": enrolled(), "status": _status}
 
 
+def _manual_meta(prof: dict) -> list:
+    """One entry per hand-added sample, in the same order as prof["embeddings"]. Samples added before this was kept
+    have an empty entry until their recording is recognised (see state())."""
+    emb, meta = prof.setdefault("embeddings", []), prof.setdefault("manual", [])
+    if len(meta) < len(emb):
+        meta[:0] = [{} for _ in range(len(emb) - len(meta))]
+    del meta[:len(meta) - len(emb)]
+    return meta
+
+
+def _keep_manual(rid: str, it: dict | None) -> dict:
+    """Copy a recording's audio next to the samples (recordings only keep the last 30) and describe it."""
+    import shutil
+    src = recordings.path(rid, "raw")
+    has = False
+    if src:
+        try:
+            os.makedirs(MANUAL_DIR, exist_ok=True)
+            shutil.copyfile(src, os.path.join(MANUAL_DIR, rid + ".wav"))
+            has = True
+        except OSError:
+            pass
+    it = it or {}
+    return {"id": rid, "text": it.get("text", ""), "date": it.get("date", ""), "time": it.get("time", ""),
+            "secs": it.get("seconds"), "audio": has}
+
+
 def _enroll(rids):
         prof = json.loads(json.dumps(_profile()))
+        meta = _manual_meta(prof)
+        index = {it["id"]: it for it in recordings.load()}
         added, skipped = 0, 0
         for rid in rids:
-            pcm = _recording_pcm(str(rid))
+            rid = str(rid)
+            pcm = _recording_pcm(rid)
             v = embed(pcm) if pcm else None
             if v is None:
                 skipped += 1
                 continue
-            prof.setdefault("embeddings", []).append([round(float(a), 6) for a in v])
+            if any(m.get("id") == rid for m in meta):          # already one of your samples
+                skipped += 1
+                continue
+            prof["embeddings"].append([round(float(a), 6) for a in v])
+            meta.append(_keep_manual(rid, index.get(rid)))
+            _embv[rid] = v
             added += 1
-        prof["embeddings"] = prof.get("embeddings", [])[-60:]
+        prof["embeddings"], prof["manual"] = prof["embeddings"][-60:], meta[-60:]
         _save(prof)
+        _scores.clear()                                         # the profile changed: score again
         return added, skipped
 
 
@@ -351,6 +399,65 @@ async def review(request: Request):
                     _drop_audio(a["id"])
         _save(prof)
     return {"ok": True, "changed": n}
+
+
+def _mark_samples(items: list):
+    """Which of the last 30 recordings are already your samples: their fingerprint equals a stored one. An old sample
+    whose recording is still here gets its description and audio filled in (once)."""
+    with _plock:
+        prof = json.loads(json.dumps(_profile()))
+        emb = np.array(prof.get("embeddings", []), dtype=np.float64)
+        if not len(emb):
+            return
+        meta = _manual_meta(prof)
+        changed = False
+        for it in items:
+            v = _embv.get(it["id"])
+            if v is None:
+                continue
+            sims = emb @ v
+            i = int(np.argmax(sims))
+            if sims[i] >= SAME:
+                it["sample"] = True
+                if not meta[i].get("id"):
+                    meta[i] = _keep_manual(it["id"], it)
+                    changed = True
+        if changed:
+            _save(prof)
+
+
+@router.get("/api/voiceid/manual/{rid}.wav")
+async def manual_audio(rid: str, request: Request):
+    _allowed(request)
+    p = os.path.join(MANUAL_DIR, rid + ".wav")
+    if not re.fullmatch(r"\d{8}-\d{6}-\d{3}", rid) or not os.path.exists(p):
+        raise HTTPException(404, "No audio kept for this sample.")
+    return FileResponse(p, media_type="audio/wav")
+
+
+@router.post("/api/voiceid/manual/remove")
+async def manual_remove(request: Request):
+    """Take hand-added samples out of your voice profile. keys: a sample's recording id, or "#<index>" for an old one
+    without a known recording. Their audio is moved to voiceid_samples/manual/removed (not deleted)."""
+    _allowed(request)
+    keys = {str(k) for k in (await request.json()).get("keys", [])}
+    with _plock:
+        prof = json.loads(json.dumps(_profile()))
+        meta = _manual_meta(prof)
+        drop = {i for i, m in enumerate(meta) if (m.get("id") or f"#{i}") in keys}
+        for i in drop:
+            rid = meta[i].get("id")
+            if rid and meta[i].get("audio"):
+                try:
+                    os.makedirs(os.path.join(MANUAL_DIR, "removed"), exist_ok=True)
+                    os.replace(os.path.join(MANUAL_DIR, rid + ".wav"), os.path.join(MANUAL_DIR, "removed", rid + ".wav"))
+                except OSError:
+                    pass
+        prof["embeddings"] = [e for i, e in enumerate(prof["embeddings"]) if i not in drop]
+        prof["manual"] = [m for i, m in enumerate(meta) if i not in drop]
+        _save(prof)
+        _scores.clear()
+    return {"ok": True, "removed": len(drop), "enrolled": enrolled()}
 
 
 @router.get("/api/voiceid/sample/{sid}.wav")

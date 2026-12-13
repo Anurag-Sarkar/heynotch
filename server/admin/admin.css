@@ -146,3 +146,7 @@ audio { height: 34px; max-width: 100%; }
 .fvnow .fvcard { border: 0; background: none; padding: 14px 16px; }
 .fvnow .fvcard.big .fvcover { width: 84px; height: 84px; }
 .fvmore { text-align: center; padding: 14px 0 6px; }
+
+/* Voice ID: samples just added with "This is me" flash once */
+@keyframes vidFresh { from { background: color-mix(in srgb, var(--ok) 22%, transparent); } to { background: transparent; } }
+.tbl tr.fresh td { animation: vidFresh 2.4s ease-out; }

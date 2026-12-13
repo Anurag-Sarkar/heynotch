@@ -252,9 +252,10 @@ async def admin_revoke(device_id: str, request: Request):
     return {"ok": await revoke(device_id)}
 
 
-@router.get("/devices", response_class=HTMLResponse)
+@router.get("/devices", include_in_schema=False)
 async def devices_page():
-    return DEVICES_PAGE
+    from fastapi.responses import RedirectResponse
+    return RedirectResponse("/admin#accounts", 302)        # replaced by the admin page
 
 
 # The web app: the phone app's web build (mobile/, `npx expo export --platform web` -> mobile/dist), served at /app

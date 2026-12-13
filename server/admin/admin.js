@@ -433,7 +433,7 @@ async function showJob(id) {
 
 // ---------------- Settings ----------------
 
-const SET = { fields: {}, dirty: false, advanced: store.get('adminAdvanced', false) };
+const SET = { fields: {}, dirty: false, advanced: store.get('adminAdvanced', '0') === '1' };
 // Notch speaks with Fish Audio (fixed): the Inworld knobs and the voice service choice are gone; the voice itself and
 // how it sounds are on the Voice page. Rarely touched tuning knobs only show with "Show advanced settings".
 const SET_GONE = new Set(['tts_provider', 'voice', 'voice_model', 'temperature', 'fish_voice', 'fish_model_custom',
@@ -455,7 +455,7 @@ SEC.settings = {
     $('#setJumps', el).addEventListener('click', (e) => { const b = e.target.closest('[data-jump]'); if (b) { const g = document.getElementById(b.dataset.jump); if (g) g.scrollIntoView({ behavior: 'smooth', block: 'start' }); } });
     $('#setSave', el).addEventListener('click', () => run(saveSettings));
     $('#setUndo', el).addEventListener('click', () => { SET.dirty = false; run(SEC.settings.load); });
-    $('#setAdv', el).addEventListener('change', (e) => { SET.advanced = e.target.checked; store.set('adminAdvanced', SET.advanced); SET.dirty = false; run(SEC.settings.load); });
+    $('#setAdv', el).addEventListener('change', (e) => { SET.advanced = e.target.checked; store.set('adminAdvanced', SET.advanced ? '1' : '0'); SET.dirty = false; run(SEC.settings.load); });
   },
   async load() {
     if (SET.dirty) return;
@@ -897,16 +897,21 @@ SEC.voiceid = {
       <div class="row"><div class="grow"><div>Profile</div><div class="sub" id="vidStatus">Loading…</div></div><button class="link" id="vidToSettings">Voice ID settings</button></div>
       ${row('Add the ticked recordings', 'Tick recordings in the list below where only you are talking.', '<div class="ctl"><button class="btn primary" id="vidEnroll">This is me</button><button class="btn" id="vidRefresh">Refresh</button><button class="btn danger" id="vidClear">Forget my voice</button></div>')}
       <div class="note hidden" id="vidMsg"></div></div>
+    <div class="group-title hrow"><span>Your voice samples <span id="vidManCount"></span></span><button class="link" id="vidManToggle"></button></div>
+    <div class="group" id="vidManBox"><div id="vidMan">${loadingRow()}</div>
+      ${row('', 'Recordings you added with “This is me”. Remove any that aren\'t only you.', '<button class="btn danger small" id="vidManRemove">Remove ticked</button>')}</div>
     <div class="group-title">Learned automatically <span id="vidAutoCount"></span></div><div class="group">
       <div class="note hint"><span class="ok-t">best</span> = very sure it's you, already in use. <span class="warn-t">medium</span> = fairly sure, NOT used until you keep it.
         Listen (▶) and remove anything that isn't only you. Checked once a day is plenty.</div>
       ${row('Review', '', '<div class="ctl"><button class="btn primary" id="vidKeepAll">Keep all unchecked</button><button class="btn" id="vidKeep">Keep ticked</button><button class="btn danger" id="vidRemove">Remove ticked</button></div>')}
       <div id="vidAuto">${emptyRow('—')}</div></div>
-    <div class="group-title">Recordings</div><div class="group" id="vidList">${loadingRow()}</div>`,
+    <div class="group-title">Recordings <span class="sub" id="vidRecNote"></span></div><div class="group" id="vidList">${loadingRow()}</div>`,
   bind(el) {
     $('#vidEnroll', el).addEventListener('click', () => run(vidEnroll));
     $('#vidRefresh', el).addEventListener('click', () => run(SEC.voiceid.load));
     $('#vidClear', el).addEventListener('click', () => run(vidClear));
+    $('#vidManToggle', el).addEventListener('click', () => { VID.hideMan = !VID.hideMan; store.set('vidHideSamples', VID.hideMan ? '1' : '0'); vidManShow(); });
+    $('#vidManRemove', el).addEventListener('click', () => run(vidManRemove));
     $('#vidKeepAll', el).addEventListener('click', () => run(() => vidReview('keep', 'all')));
     $('#vidKeep', el).addEventListener('click', () => run(() => vidReview('keep')));
     $('#vidRemove', el).addEventListener('click', () => run(() => vidReview('remove')));
@@ -914,6 +919,8 @@ SEC.voiceid = {
     el.addEventListener('click', (e) => {
       const r = e.target.closest('[data-vrid]');
       const s = e.target.closest('[data-sid]');
+      const m = e.target.closest('[data-mid]');
+      if (m) playPath(`/api/voiceid/manual/${encodeURIComponent(m.dataset.mid)}.wav`, 'No audio kept for this sample.');
       if (r) playPath(`/api/panel/recordings/${encodeURIComponent(r.dataset.vrid)}/raw.wav`, 'Recording not found (only the last 30 are kept).');
       if (s) playPath(`/api/voiceid/sample/${encodeURIComponent(s.dataset.sid)}.wav`, 'Sample audio not found.');
     });
@@ -922,10 +929,14 @@ SEC.voiceid = {
     $('#vidList').innerHTML = emptyRow('Scoring…');
     const d = await api('GET', '/api/voiceid/state');
     vidAutoRender(d);
+    vidManRender(d);
     $('#vidStatus').innerHTML = `${d.enrolled ? `<span class="ok-t">Your voice: ${esc(d.enrolled)} samples saved.</span>` : '<span class="bad-t">No voice saved yet: tick your recordings and press “This is me”.</span>'}
       Mode: <b>${esc(d.mode)}</b>, threshold <b>${esc(d.threshold)}</b>. Model: ${esc(d.status)}`;
-    if (!d.items.length) { $('#vidList').innerHTML = emptyRow('No recordings yet. Talk to Notch first.'); return; }
-    $('#vidList').innerHTML = `<div class="tscroll"><table class="tbl"><tr><th></th><th>Time</th><th>What it heard</th><th>Sounds like you</th><th></th></tr>${d.items.map((r) => {
+    const moved = d.items.filter((r) => r.sample).length;
+    const items = d.items.filter((r) => !r.sample);
+    $('#vidRecNote').textContent = moved ? `· ${moved} already in your samples (moved up)` : '';
+    if (!items.length) { $('#vidList').innerHTML = emptyRow(d.items.length ? 'Every recording here is already one of your samples.' : 'No recordings yet. Talk to Notch first.'); return; }
+    $('#vidList').innerHTML = `<div class="tscroll"><table class="tbl"><tr><th></th><th>Time</th><th>What it heard</th><th>Sounds like you</th><th></th></tr>${items.map((r) => {
       const s = r.score;
       const cls = s === null || s === undefined ? '' : (s >= d.threshold ? 'ok-t' : 'bad-t');
       const shown = s === null || s === undefined ? (d.enrolled ? 'too short' : '–') : s.toFixed(2);
@@ -948,13 +959,45 @@ function vidAutoRender(d) {
     <td>${x.reviewed ? '<span class="sub">checked</span>' : (x.status === 'kept' ? 'in use, check' : '<b>waiting for you</b>')}</td>
     <td class="r"><button class="btn small" data-sid="${esc(x.id)}" title="Play" aria-label="Play">▶</button></td></tr>`).join('')}</table></div>`;
 }
+const VID = { hideMan: store.get('vidHideSamples', '0') === '1', fresh: [] };
+function vidManShow() {
+  $('#vidManBox').hidden = VID.hideMan;
+  $('#vidManToggle').textContent = VID.hideMan ? 'Show' : 'Hide';
+}
+function vidManRender(d) {
+  const all = d.manual || [];
+  const known = all.filter((m) => m.id);
+  const old = all.length - known.length;
+  $('#vidManCount').textContent = all.length ? `(${all.length})` : '';
+  const rows = known.map((m) => `<tr class="${VID.fresh.includes(m.id) ? 'fresh' : ''}"><td><input type="checkbox" class="tick vidManPick" value="${esc(m.key)}" aria-label="Pick"></td>
+    <td class="nw">${esc(`${String(m.date || '').slice(5)} ${m.time || ''}`)}</td><td>${esc(m.text || '(nothing heard)')} <span class="sub">${esc(m.secs ?? '')}${m.secs ? 's' : ''}</span></td>
+    <td class="r">${m.audio ? `<button class="btn small" data-mid="${esc(m.id)}" title="Play" aria-label="Play">▶</button>` : '<span class="sub">no audio</span>'}</td></tr>`).join('');
+  const oldRow = old ? `<tr><td><input type="checkbox" class="tick vidManPick" value="__old" aria-label="Pick"></td><td class="nw sub">earlier</td>
+    <td><span class="sub">${old} earlier sample${old === 1 ? '' : 's'}: added before Notch kept their recordings, so they can't be played.</span></td><td></td></tr>` : '';
+  $('#vidMan').innerHTML = all.length ? `<div class="tscroll"><table class="tbl"><tr><th></th><th>When</th><th>What you said</th><th></th></tr>${rows}${oldRow}</table></div>`
+    : emptyRow('No samples yet: tick recordings below where only you are talking and press “This is me”.');
+  VID.oldKeys = all.filter((m) => !m.id).map((m) => m.key);
+  VID.fresh = [];
+  vidManShow();
+}
+async function vidManRemove() {
+  let keys = $$('.vidManPick:checked').map((c) => c.value);
+  if (!keys.length) { alertBox('Tick some samples first', 'Use the boxes on the left of your voice samples.'); return; }
+  keys = keys.flatMap((k) => (k === '__old' ? VID.oldKeys || [] : [k]));
+  if (!await confirmBox(`Remove ${keys.length} sample${keys.length === 1 ? '' : 's'}?`, 'They stop being used to recognise your voice. Their audio is kept in voiceid_samples/manual/removed.', 'Remove', true)) return;
+  const r = await api('POST', '/api/voiceid/manual/remove', { keys });
+  toast(`Removed ${r.removed} sample${r.removed === 1 ? '' : 's'}`);
+  await SEC.voiceid.load();
+}
 function vidMsg(html) { const m = $('#vidMsg'); m.classList.remove('hidden'); m.innerHTML = html; }
 async function vidEnroll() {
   const rids = $$('.vidPick:checked').map((c) => c.value);
   if (!rids.length) { vidMsg('Tick some recordings first.'); return; }
   vidMsg('Learning your voice (the first time it downloads a 26 MB model)…');
   const r = await api('POST', '/api/voiceid/enroll', { rids });
-  vidMsg(r.ok ? `<span class="ok-t">Added ${esc(r.added)} samples${r.skipped ? ` (${esc(r.skipped)} too short)` : ''}.</span>` : `<span class="bad-t">Nothing added: ${esc(r.status)}</span>`);
+  VID.fresh = rids;
+  if (VID.hideMan) { VID.hideMan = false; store.set('vidHideSamples', '0'); }
+  vidMsg(r.ok ? `<span class="ok-t">Added ${esc(r.added)} samples${r.skipped ? ` (${esc(r.skipped)} skipped: already samples or too short)` : ''}.</span>` : `<span class="bad-t">Nothing added: ${r.skipped ? 'those are already your samples, or too short (under 1 s).' : esc(r.status)}</span>`);
   await SEC.voiceid.load();
 }
 async function vidClear() {

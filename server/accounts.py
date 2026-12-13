@@ -684,9 +684,10 @@ async def admin_accounts(request: Request):
              "devices": len([d for d in devs if d.get("account") == a["id"]])} for a in _db()["accounts"]]
 
 
-@router.get("/robots", response_class=HTMLResponse)
+@router.get("/robots", include_in_schema=False)
 async def robots_page():
-    return ROBOTS_PAGE
+    from fastapi.responses import RedirectResponse
+    return RedirectResponse("/admin#robots", 302)          # replaced by the admin page
 
 
 ROBOTS_PAGE = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
