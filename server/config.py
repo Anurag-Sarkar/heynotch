@@ -241,7 +241,7 @@ WAKE_NEG_TARGET = int(os.getenv("WAKE_NEG_TARGET", "200"))   # 3-second backgrou
 LIVE_END_MS = int(os.getenv("LIVE_END_MS", "650"))        # this much silence = you've finished speaking (pauses mid-sentence are shorter)
 LIVE_FIRST_S = _f("LIVE_FIRST_S", "3")    # after "Hey Notch": give up if you don't start talking within this
 LIVE_START_S = _f("LIVE_START_S", "10")   # hands-free started with the button: same, but more relaxed
-LIVE_IDLE_S = _f("LIVE_IDLE_S", "3")
+LIVE_IDLE_S = _f("LIVE_IDLE_S", "5")      # after Notch's answer (or your last sentence): chat ends if you don't go on
 EARLY_STT = _b("EARLY_STT", "1")     # start speech-to-text during your pause (~0.3 s faster; a few extra STT calls)
 TIMER_ALARM = _b("TIMER_ALARM", "1")      # timers keep chiming until you stop them (tap / "Hey Notch")
 REMINDER_ALARM = _b("REMINDER_ALARM", "0")  # ...reminders too
@@ -256,7 +256,7 @@ TURN_MAX_S = _f("TURN_MAX_S", "15")                # one sentence can't be longe
 FOLLOW_UPS = _b("FOLLOW_UPS", "1")   # 0 = "busy room mode": every request needs "Hey Notch" (except answering its question)
 LIVE_QUESTION_S = _f("LIVE_QUESTION_S", "8")  # ...but this long when Notch just asked you something ("Send it?")      # after Notch answers: chat ends if you don't continue within this
 WAKE_VERIFY = _f("WAKE_VERIFY", "0")   # 1 = after "Hey Notch", check the words really contain it (off: the chip decides alone)
-FOLLOW_LEVEL_DB = _f("FOLLOW_LEVEL_DB", "0")  # follow-ups this much quieter than your first sentence = TV / far away: ignored
+FOLLOW_LEVEL_DB = _f("FOLLOW_LEVEL_DB", "12")  # follow-ups this much quieter than your first sentence = TV / far away: ignored (0 = off)
 FOLLOW_MAX_S = _f("FOLLOW_MAX_S", "15")        # a follow-up talking non-stop longer than this = TV: chat ends
 ACK_QUIET = _b("ACK_QUIET", "1")               # "okay" / "got it" / "thanks": no reply, chat ends quietly
 # wake word on the chip (sent to it when it connects; change on the website, Settings -> Wake word)

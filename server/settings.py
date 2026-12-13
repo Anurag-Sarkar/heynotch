@@ -50,7 +50,7 @@ FIELDS = {
     "effort":         ("EFFORT", str,          "How hard Haiku thinks (low = fastest)", ["low", "medium", "high"]),
     "live_first_s":   ("LIVE_FIRST_S", float,  "After 'Hey Notch', wait this long for you (s)", None),
     "follow_level_db": ("FOLLOW_LEVEL_DB", float, "Ignore follow-ups this much quieter than you (dB, TV filter, 0 = off)", None),
-    "live_idle_s":    ("LIVE_IDLE_S", float,   "After an answer, keep listening for (s)", None),
+    "live_idle_s":    ("LIVE_IDLE_S", float,   "After an answer, keep listening for (s) - only your voice keeps it open", None),
     "live_question_s": ("LIVE_QUESTION_S", float, "After Notch asks you something, keep listening for (s)", None),
     "early_stt":      ("EARLY_STT", bool,      "Start speech-to-text during your pause (faster)", None),
     "voice_id":       ("VOICE_ID", str,        "Answer only my voice (enrol on the Voice ID tab)", ["all", "followups", "off"]),
