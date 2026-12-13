@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Your Notch account</title>
+  <meta name="robots" content="noindex">
+  <link rel="icon" href="/favicon.png">
+  <link rel="stylesheet" href="/site.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="/"><span class="mark"><i></i><i></i></span>Notch</a>
+    <nav class="nav"><button class="btn" id="signOut" hidden>Sign out</button></nav>
+  </header>
+
+  <main>
+    <!-- sign in / create account -->
+    <section class="auth" id="auth" hidden>
+      <div class="head">
+        <span class="mark big"><i></i><i></i></span>
+        <h1 id="authTitle">Sign in to Notch</h1>
+        <p id="authLead">Use the email you bought Notch with.</p>
+      </div>
+      <form id="authForm" novalidate>
+        <label for="email">Email</label>
+        <input id="email" type="email" autocomplete="email" placeholder="you@example.com" required>
+        <label for="password">Password</label>
+        <input id="password" type="password" autocomplete="current-password" placeholder="Password" required>
+        <button class="btn primary wide" id="authGo" type="submit">Sign in</button>
+        <p class="err" id="authErr" role="alert"></p>
+      </form>
+      <p class="switch" id="authSwitch"></p>
+    </section>
+
+    <!-- your account -->
+    <section class="acct" id="acct" hidden>
+      <h1>Your Notch</h1>
+      <p class="sub" id="who"></p>
+      <div class="banner warn" id="notReady" hidden></div>
+
+      <div class="sec">
+        <h2>Robots</h2>
+        <div class="box" id="robots"></div>
+        <p class="note" id="robotsNote"></p>
+      </div>
+
+      <div class="sec">
+        <h2>Computers and phones</h2>
+        <div class="box" id="devices"></div>
+        <p class="note">Computer: in Notch Desktop open Settings › Phone &amp; pairing and type the code. Phone: open the Notch app and sign in with this account.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer>© Notch · heynotch.in</footer>
+  <div class="toast" id="toast" hidden></div>
+  <script src="/site.js"></script>
+</body>
+</html>

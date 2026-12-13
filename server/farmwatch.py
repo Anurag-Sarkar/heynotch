@@ -4,6 +4,9 @@ Print farm announcements: Notch watches the farm and speaks up on its own when s
   - a printer error   -> "KL-P05 has an error, please check it."
   - (optional) a printer went offline
 It never talks over you: if you're mid-conversation or it's speaking, it waits until things are quiet.
+Finished prints are gathered, not announced one by one: after a print finishes Notch waits FARM_GATHER_S for others to
+finish too, says them together, and then says "finished" at most once every FARM_DONE_GAP_S (later ones wait and join
+the next one). More than FARM_MANY printers at once: "a lot of printers" instead of every name. Errors are said at once.
 Settings (website -> Settings -> Print farm announcements): on/off, how often to check, which events, quiet hours.
 """
 
@@ -33,9 +36,13 @@ def _states(data: dict) -> dict:
     return out
 
 
-def _names(items: list) -> str:
+def _names(items) -> str:
     items = sorted(items)
     return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def _many(items) -> bool:
+    return len(items) > max(1, config.FARM_MANY)
 
 
 def _quiet_now() -> bool:
@@ -51,29 +58,84 @@ def _quiet_now() -> bool:
     return a <= h < b if a < b else (h >= a or h < b)
 
 
-def changes(old: dict, new: dict) -> list:
-    """What happened between two checks, as short sentences to say."""
+def events(old: dict, new: dict) -> tuple[list, list, list]:
+    """What happened between two checks: (finished, errors, went offline) printer names."""
     done = [n for n, s in new.items() if old.get(n) == "printing" and s in ("plate", "ready")]
     errors = [n for n, s in new.items() if s == "error" and old.get(n) != "error"]
     offline = [n for n, s in new.items() if s == "offline" and old.get(n) not in (None, "offline")]
+    return done, errors, offline
+
+
+def sentences(done, errors, offline) -> list:
+    """Short sentences to say. More than FARM_MANY printers: "a lot of printers" instead of reading out every name."""
     said = []
-    if done and config.FARM_SAY_DONE:
-        said.append(f"{_names(done)} finished {'its print' if len(done) == 1 else 'their prints'}, "
-                    f"please check and clear the plate{'s' if len(done) > 1 else ''}.")
-    if errors and config.FARM_SAY_ERRORS:
-        said.append(f"{_names(errors)} {'has' if len(errors) == 1 else 'have'} an error, please check.")
-    if offline and config.FARM_SAY_OFFLINE:
-        said.append(f"{_names(offline)} went offline.")
+    if done:
+        if _many(done):
+            said.append("A lot of printers finished their prints and are waiting for you to clear them.")
+        else:
+            said.append(f"{_names(done)} finished {'its print' if len(done) == 1 else 'their prints'}, "
+                        f"please check and clear the plate{'s' if len(done) > 1 else ''}.")
+    if errors:
+        said.append("A lot of printers have errors, please check the farm." if _many(errors) else
+                    f"{_names(errors)} {'has' if len(errors) == 1 else 'have'} an error, please check.")
+    if offline:
+        said.append("A lot of printers went offline." if _many(offline) else f"{_names(offline)} went offline.")
     return said
+
+
+def changes(old: dict, new: dict) -> list:
+    """What happened between two checks, as sentences (all at once, nothing held back)."""
+    done, errors, offline = events(old, new)
+    return sentences(done if config.FARM_SAY_DONE else [], errors if config.FARM_SAY_ERRORS else [],
+                     offline if config.FARM_SAY_OFFLINE else [])
+
+
+class Gather:
+    """Holds finished prints so they're said together, and not more than once every FARM_DONE_GAP_S.
+    Errors and offline printers go out at the next announcement (straight away), with any finished prints waiting."""
+
+    def __init__(self):
+        self.done: dict = {}         # printer -> when it finished (not said yet)
+        self.errors: set = set()
+        self.offline: set = set()
+        self.last_done_said = float("-inf")   # nothing said yet
+
+    def add(self, done, errors, offline, now: float):
+        for n in done:
+            self.done.setdefault(n, now)
+        self.errors |= set(errors)
+        self.offline |= set(offline)
+
+    def take(self, states: dict, now: float) -> list:
+        """Sentences to say now ([] = nothing yet). `states` is the farm right now."""
+        # a finished printer that's printing again was cleared already: nothing to say about it
+        for n in [n for n in self.done if states.get(n) == "printing"]:
+            self.done.pop(n)
+        urgent = bool(self.errors or self.offline)
+        done_due = bool(self.done) and (now - min(self.done.values()) >= config.FARM_GATHER_S
+                                        and now - self.last_done_said >= config.FARM_DONE_GAP_S)
+        if not urgent and not done_due:
+            return []
+        # finished prints ride along with an error only when they could have been said anyway (not inside the gap)
+        say_done = self.done and (done_due or now - self.last_done_said >= config.FARM_DONE_GAP_S)
+        done = list(self.done) if say_done else []
+        out = sentences(done, sorted(self.errors), sorted(self.offline))
+        if done:
+            self.done.clear()
+            self.last_done_said = now
+        self.errors.clear()
+        self.offline.clear()
+        return out
 
 
 async def run():
     global _last
-    pending: list = []
+    gather = Gather()
     while True:
         await asyncio.sleep(max(10, config.FARM_POLL_S))
         if not config.FARM_WATCH:
             _last = None
+            gather = Gather()
             continue
         try:
             raw = await mcp_client.call(TOOL, {})
@@ -83,12 +145,13 @@ async def run():
         except Exception as e:
             print("farm watch:", repr(e))
             continue
+        t = time.time()
         if _last is not None:
-            pending += changes(_last, now)
+            done, errors, offline = events(_last, now)
+            gather.add(done if config.FARM_SAY_DONE else [], errors if config.FARM_SAY_ERRORS else [],
+                       offline if config.FARM_SAY_OFFLINE else [], t)
             try:
                 import automations
-                done = [n for n, s in now.items() if _last.get(n) == "printing" and s in ("plate", "ready")]
-                errors = [n for n, s in now.items() if s == "error" and _last.get(n) != "error"]
                 if done:
                     automations.fire("print_finished", done)
                 if errors:
@@ -96,6 +159,7 @@ async def run():
             except Exception as e:
                 print("farm triggers:", repr(e))
         _last = now
+        pending = gather.take(now, t)
         if not pending:
             continue
         try:
@@ -105,14 +169,12 @@ async def run():
             print("farm alert:", repr(e))
         if _quiet_now():
             activity.log("session", f"print farm (quiet hours, not said): {' '.join(pending)}")
-            pending = []
             continue
         for _ in range(60):                      # wait up to ~2 min for a quiet moment
             if is_idle():
                 break
             await asyncio.sleep(2)
         text = "Print farm update: " + " ".join(pending)
-        pending = []
         if say:
             await say(text, "print farm update")
         else:

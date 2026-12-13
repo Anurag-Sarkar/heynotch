@@ -189,6 +189,8 @@ class SignBody(BaseModel):
 def _signed_in(acc: dict, body: SignBody, request: Request) -> dict:
     import desktop_bridge
     session = _new_session(acc["id"])
+    if body.kind == "web":                  # the website (heynotch.in): just a sign-in, no device to pair
+        return {"session": session, "account": _public(acc), "url": public_url(request)}
     token, dev = desktop_bridge.add_device(body.name, body.kind, acc["id"])
     return {"session": session, "token": token, "device_id": dev["id"], "account": _public(acc),
             "server": "Notch", "user": config.USER_NAME, "url": public_url(request)}

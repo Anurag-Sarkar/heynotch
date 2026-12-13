@@ -82,6 +82,9 @@ FIELDS = {
     "farm_say_offline": ("FARM_SAY_OFFLINE", bool, "...when a printer goes offline", None),
     "farm_poll_s":    ("FARM_POLL_S", float,   "Check the farm every (s)", None),
     "farm_quiet":     ("FARM_QUIET", str,      "Quiet hours, e.g. 23-8 (empty = always)", None),
+    "farm_gather_s":  ("FARM_GATHER_S", float, "After a print finishes, wait for others to finish too (s)", None),
+    "farm_done_gap_s": ("FARM_DONE_GAP_S", float, "At most one \"prints finished\" announcement every (s)", None),
+    "farm_many":      ("FARM_MANY", int,       "More printers than this: say \"a lot of printers\" instead of names", None),
 }
 # how the website groups them (in this order)
 GROUPS = {
@@ -95,7 +98,7 @@ GROUPS = {
     "Welcome & briefs": ["welcome_after_bye_min", "welcome_back_hours", "brief_time", "recap_time"],
     "Brain": ["effort", "web_search", "keep_warm", "reply_language", "vocab"],
     "Voice": ["tts_provider", "voice", "fish_voice", "fish_model", "fish_model_custom", "fish_latency", "fish_prebuffer_ms", "voice_model", "speed", "volume_db", "temperature"],
-    "Print farm announcements": ["farm_watch", "farm_say_done", "farm_say_errors", "farm_say_offline", "farm_poll_s",
+    "Print farm announcements": ["farm_watch", "farm_say_done", "farm_say_errors", "farm_say_offline", "farm_poll_s", "farm_gather_s", "farm_done_gap_s", "farm_many",
                                  "farm_quiet"],
     "Hearing you": ["stt_provider", "stt_mode", "noise_suppress", "noise_keep", "dereverb", "clarity_db", "level_target_db",
                     "hpf_hz", "lpf_hz", "gate"],
@@ -103,7 +106,7 @@ GROUPS = {
 LIMITS = {"volume_db": (-12, 15), "speed": (0.5, 1.5), "live_first_s": (1, 15), "live_idle_s": (0, 30),
           "live_end_ms": (300, 2000), "noise_keep": (0, 0.5), "clarity_db": (0, 12), "temperature": (0.5, 2.0), "hpf_hz": (0, 400), "lpf_hz": (0, 8000), "gate": (0, 0.2),
           "join_within_s": (0, 10), "follow_max_s": (3, 60), "wake_threshold": (0.5, 0.99), "wake_hits": (1, 5),
-          "wake_sure": (0.9, 1.0), "wake_min_db": (-99, 0), "echo_tail_ms": (0, 1500), "follow_level_db": (0, 40), "farm_poll_s": (10, 600), "live_question_s": (0, 30), "level_target_db": (-30, -6), "voice_id_threshold": (0.1, 0.9), "voice_id_auto_best": (0.6, 0.95), "voice_id_auto_medium": (0.4, 0.9), "turn_max_s": (5, 30), "fish_prebuffer_ms": (0, 2000)}
+          "wake_sure": (0.9, 1.0), "wake_min_db": (-99, 0), "echo_tail_ms": (0, 1500), "follow_level_db": (0, 40), "farm_poll_s": (10, 600), "farm_gather_s": (0, 600), "farm_done_gap_s": (0, 3600), "farm_many": (1, 20), "live_question_s": (0, 30), "level_target_db": (-30, -6), "voice_id_threshold": (0.1, 0.9), "voice_id_auto_best": (0.6, 0.95), "voice_id_auto_medium": (0.4, 0.9), "turn_max_s": (5, 30), "fish_prebuffer_ms": (0, 2000)}
 
 
 def _read() -> dict:

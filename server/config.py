@@ -286,6 +286,9 @@ FARM_SAY_DONE = _b("FARM_SAY_DONE", "1")
 FARM_SAY_ERRORS = _b("FARM_SAY_ERRORS", "1")
 FARM_SAY_OFFLINE = _b("FARM_SAY_OFFLINE", "0")
 FARM_QUIET = os.getenv("FARM_QUIET", "")          # quiet hours, e.g. 23-8 (empty = always announce)
+FARM_GATHER_S = _f("FARM_GATHER_S", "60")        # a print finished: wait this long for others to finish too, then say them together
+FARM_DONE_GAP_S = _f("FARM_DONE_GAP_S", "300")   # at most one "prints finished" announcement this often (s); later ones wait and join
+FARM_MANY = int(_f("FARM_MANY", "3"))           # more printers than this at once: "a lot of printers" instead of every name
 
 JOIN_WITHIN_S = _f("JOIN_WITHIN_S", "4")   # a 2nd piece within this long (before Notch answers) = same sentence
 KEEP_RECORDINGS = int(os.getenv("KEEP_RECORDINGS", "30"))   # last things you said, kept in data/recordings/

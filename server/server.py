@@ -54,6 +54,7 @@ import mcp_client
 import web_admin
 import desktop_bridge
 import accounts
+import website
 import brief
 import alerts
 import watches
@@ -64,6 +65,7 @@ from wakeword_samples import SampleCollector
 from vad import Turns, make_vad
 
 app = FastAPI()
+app.add_middleware(website.SiteMiddleware)   # heynotch.in: the public website only (server/site/)
 app.include_router(web_admin.router)   # settings page: http://localhost:8765/mcp
 app.include_router(panel.router)       # control website: http://localhost:8765/
 app.include_router(lab.router)         # audio lab on the website
