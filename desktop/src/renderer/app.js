@@ -382,7 +382,8 @@ const RENDER = {
     row('Notch says typed answers out loud', 'On the robot, when it\'s online.', sw('speakTyped')),
     row('Pause', 'Notch can\'t use this computer while paused.', sw('paused')),
   ])}${group('Robot', robotRows())}${group('Notch on screen', [
-    row('Show Notch at the top of the screen', 'Captions for computer jobs, drop zones, approvals and results, in the notch.', sw('pill.enabled')),
+    row('Show Notch on screen', 'Captions for computer jobs, drop zones, approvals and results, in the notch.', sw('pill.enabled')),
+    row('Position', 'Top centre (over the MacBook notch), or the right edge so it doesn\'t cover browser tabs.', sel('pill.position', [['top', 'Top'], ['right', 'Right side']])),
     row('Eyes beside the notch', 'When nothing is going on. Click them to type or talk.', sw('pill.idleEyes')),
     row('Captions', 'When to show what you said and what Notch replied.', sel('pill.captions', [['computer', 'Computer tasks only'], ['always', 'Always'], ['never', 'Never']])),
     row('Quiet during Zoom calls', 'No captions while Zoom is in a meeting or sharing your screen.', sw('pill.quietInMeetings')),

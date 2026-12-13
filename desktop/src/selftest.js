@@ -83,7 +83,7 @@ module.exports.run = async ({ app, win, settings, conn, runTool, state, pill, dr
   settings.data.folders = [real, require('os').homedir()];          // home allowed: Library still off limits
   await step('list_folder', { path: '~/Library/Preferences' }, (r) => !r.ok && r.output.includes('app data'));
   settings.data.folders = [real];
-  await step('list_folder', { path: 'downloads' }, (r) => !r.ok && r.output.includes(require('electron').app.getPath('downloads').replace(require('os').homedir(), '~')));
+  await step('list_folder', { path: 'downloads' }, (r) => !r.ok && r.output.replace(/\\/g, '/').includes(require('electron').app.getPath('downloads').replace(require('os').homedir(), '~').replace(/\\/g, '/')));
   await step('list_folder', { path: path.join(real, '.hidden') }, (r) => !r.ok && r.output.includes('hidden'));
   await step('open', { target: path.join(real, 'x.command') }, (r) => !r.ok);
   const { clipboard } = require('electron');
@@ -93,11 +93,14 @@ module.exports.run = async ({ app, win, settings, conn, runTool, state, pill, dr
   clipboard.writeText(savedClip);
   await step('front_window', {}, (r) => r.ok && r.output.includes('app'));
   // second brain, with a stand-in "claude" that prints Claude Code's stream format
-  const fake = path.join(real, 'fake-claude.sh');
-  fs.writeFileSync(fake, '#!/bin/sh\ncat > /dev/null\n'
-    + 'echo \'{"type":"system","subtype":"init","session_id":"s-test"}\'\n'
-    + 'echo \'{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/x/main.py"}}]}}\'\n'
-    + 'echo \'{"type":"result","subtype":"success","is_error":false,"result":"Summarised the notes.","session_id":"s-test"}\'\n');
+  const lines = ['{"type":"system","subtype":"init","session_id":"s-test"}',
+    '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/x/main.py"}}]}}',
+    '{"type":"result","subtype":"success","is_error":false,"result":"Summarised the notes.","session_id":"s-test"}'];
+  // Windows can't run a #!/bin/sh script (spawn EFTYPE): there the stand-in is a .cmd, as npm's claude is
+  const fake = path.join(real, process.platform === 'win32' ? 'fake-claude.cmd' : 'fake-claude.sh');
+  fs.writeFileSync(fake, process.platform === 'win32'
+    ? '@echo off\r\nmore > nul\r\n' + lines.map((l) => `echo ${l}\r\n`).join('')
+    : '#!/bin/sh\ncat > /dev/null\n' + lines.map((l) => `echo '${l}'\n`).join(''));
   fs.chmodSync(fake, 0o755);
   settings.data.secondBrain = { ...(settings.data.secondBrain || {}), default: 'claude', folder: real,
     claude: { ...((settings.data.secondBrain || {}).claude || {}), path: fake, fusion: false } };

@@ -348,12 +348,21 @@ PANEL = """<!DOCTYPE html>
   <span id="memMsg" class="dim"></span></div></section>
 </main>
 <script>
-let PIN = localStorage.getItem('notchPin') || '';
+let PIN = localStorage.getItem('notchPin') || '', PIN_REFUSED = false;
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 async function api(method, path, body){
+  const sent = PIN;
   const r = await fetch(path, {method, headers:{'Content-Type':'application/json','x-admin-pin':PIN}, body: body ? JSON.stringify(body) : undefined});
-  if (r.status === 401){ PIN = prompt("Enter the ADMIN_PIN from the server's .env") || ''; localStorage.setItem('notchPin', PIN); return api(method, path, body); }
+  if (r.status === 401){
+    // several panels load at once: if another one already got a new PIN, just retry with it (one prompt, not one each)
+    if (PIN && PIN !== sent) return api(method, path, body);
+    if (PIN_REFUSED) throw new Error('Admin PIN needed: reload the page to enter it');
+    PIN = (prompt("Enter the ADMIN_PIN from the server's .env") || '').trim();
+    localStorage.setItem('notchPin', PIN);
+    if (!PIN) { PIN_REFUSED = true; throw new Error('Admin PIN needed: reload the page to enter it'); }   // cancelled or blocked: stop, don't loop
+    return api(method, path, body);
+  }
   return r.json();
 }
 function show(name){

@@ -589,6 +589,12 @@ async def finish_meeting(path: str):
 
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
+    # The robot has no login, so it may only connect straight over the home network. Anything that came through a
+    # proxy or tunnel (the website, e.g. Cloudflare) is turned away: otherwise anyone online could talk to Notch as you.
+    if any(h in ws.headers for h in ("x-forwarded-for", "x-real-ip", "forwarded", "cf-connecting-ip", "cf-ray")):
+        activity.log("warn", "robot connection from the internet refused (it only works on the home network)")
+        await ws.close(code=4403)
+        return
     await ws.accept()
     print("device connected")
     robot.connected(True)

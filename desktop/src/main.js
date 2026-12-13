@@ -7,6 +7,7 @@ const fs = require('fs');
 const os = require('os');
 const {
   app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, dialog, shell, Notification, nativeTheme, systemPreferences,
+  powerMonitor,
 } = require('electron');
 
 const sys = require('./sys');
@@ -108,12 +109,32 @@ function remoteApproval(a) {
     return;
   }
   if (!pill || (settings.get().pill || {}).enabled === false || !pill.userActive()) return;   // not at this computer
+  if (conn && conn.elsewhere()) return;                     // he's using another computer: it shows there
   const expires = a.expires ? a.expires * 1000 : Date.now() + 10 * 60000;
   remote.set(a.id, { id: `srv:${a.id}`, tool: a.computer ? 'computer' : 'send',
     summary: a.text ? `${a.title.replace(/\?$/, '')}: “${a.text}”` : a.title, expires });
   setTimeout(() => { if (remote.delete(a.id)) pillApprovals(); }, Math.max(1000, expires - Date.now()));
   pillApprovals();
 }
+// Tell the server when he's using this computer (keyboard / mouse), so captions show on the computer he's at and
+// "this file" means this one. Sent when he comes back to it, when another computer was the current one, and every
+// 15 s while he keeps working here. Only the idle time is sent, never what he types.
+function startPresence() {
+  let sent = 0;
+  let away = true;
+  const tick = () => {
+    if (!conn || conn.status().state !== 'connected') { away = true; return; }
+    let idle;
+    try { idle = powerMonitor.getSystemIdleTime(); } catch { return; }
+    if (idle < 3 && (away || conn.elsewhere() || Date.now() - sent > 15000)) {
+      conn.send({ type: 'presence', idle });
+      sent = Date.now();
+    }
+    away = idle >= 30;
+  };
+  setInterval(tick, 1500).unref();
+}
+
 async function answerRemote(alertId, yes) {
   remote.delete(alertId);
   pillApprovals();
@@ -747,12 +768,14 @@ app.whenReady().then(async () => {
       dropAction,
       volume: (body) => setVolume(body),
       setPill: (patch) => applySettings({ pill: { ...(settings.get().pill || {}), ...patch } }),
+      elsewhere: () => !!(conn && conn.elsewhere()),      // he's at another computer right now
       log: (text) => pushActivity({ id: nextEntry++, at: Date.now(), source: 'notch', kind: 'session', summary: text }),
     },
   });
   conn = new Connection({
     settings, version: VERSION, tools: () => tools.definitions(settings.get()), onCall: serverCall,
   });
+  startPresence();
   conn.on('status', (s) => {
     if (s.state === 'connected') {
       while (pendingEvents.length) conn.event(pendingEvents.shift());

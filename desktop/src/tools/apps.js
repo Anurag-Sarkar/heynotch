@@ -10,6 +10,15 @@ const P = require('./paths');
 
 let appCache = { at: 0, list: [] };
 
+// Start menu entries that are web links, folders or documents (an installer's readme, a "Logs" folder), not apps:
+// otherwise "whatsapp" can open WinRAR's "What is new" text file when WhatsApp isn't installed.
+function notAnApp(appId) {
+  const id = String(appId);
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(id)) return true;                                  // http://..., file://...
+  if (/\.(txt|rtf|md|log|ini|htm|html|pdf|chm|url|xml|json)$/i.test(id)) return true;   // documents
+  return /^[a-z]:\\/i.test(id) && !/\.[a-z0-9]{2,4}$/i.test(id);                        // a plain folder path
+}
+
 async function scanApps() {
   if (Date.now() - appCache.at < 5 * 60 * 1000 && appCache.list.length) return appCache.list;
   const out = [];
@@ -18,7 +27,9 @@ async function scanApps() {
     const r = await sys.powershell('Get-StartApps | Select-Object Name, AppID | ConvertTo-Json -Compress').catch(() => null);
     try {
       const list = JSON.parse(r.stdout);
-      for (const a of Array.isArray(list) ? list : [list]) if (a && a.Name && a.AppID) out.push({ name: a.Name, appId: a.AppID });
+      for (const a of Array.isArray(list) ? list : [list]) {
+        if (a && a.Name && a.AppID && !notAnApp(a.AppID)) out.push({ name: a.Name, appId: a.AppID });
+      }
     } catch { /* fall back to the Start menu folders below */ }
   }
   if (sys.IS_MAC) {

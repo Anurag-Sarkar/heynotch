@@ -46,6 +46,9 @@ router = APIRouter()
 RESULT_LIMIT = 8000          # characters of tool output passed back to Haiku
 MAX_IMAGES = 6
 MIRROR = {"heard", "notch", "tool", "result", "error", "claude", "ignored"}   # activity kinds shown in the apps
+CAPTIONS = {"heard", "notch", "ignored"}   # what he said / Notch answered: shown only on the computer he's at
+AT_COMPUTER_S = 120          # he's "at" the computer he touched last, for this long after his last touch
+TOOL_REPLY_S = 45            # a computer that just ran a tool for him also gets Notch's answer
 DEVICES_FILE = "devices.json"  # inside data/
 CODE_TTL = 600
 CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -241,6 +244,8 @@ class Client:
         self._lock = asyncio.Lock()
         self.tools: dict = {}            # exposed name -> (real name, definition for Haiku, timeout s)
         self.tracking: dict = {}         # computers: their folder rules and running jobs (for Home in the apps)
+        self.last_input = 0.0            # computers: when he last touched its keyboard / mouse (it reports "presence")
+        self.tool_at = 0.0               # when Notch last ran a tool on it
         self.set_tools(hello.get("tools") or [])
 
     # mcp_client / panel treat a computer like a connected app: these match mcp_client.Server
@@ -273,6 +278,7 @@ class Client:
         """Run a tool on this computer. Returns text, or a list of content blocks when there are images."""
         real, _, timeout = self.tools[exposed]
         cid = f"c{next(self._ids)}"
+        self.tool_at = time.time()
         loop = asyncio.get_running_loop()
         fut = loop.create_future()
         self.pending[cid] = fut
@@ -367,6 +373,43 @@ def computers() -> list:
             if c.kind == "desktop"]
 
 
+_at_name = None              # the computer he's at, as last told to the apps
+
+
+def at_computer():
+    """The computer he touched most recently (keyboard / mouse, or asked something on it), if within AT_COMPUTER_S.
+    None = not known (no computer reports it, or he hasn't touched any lately): then every computer gets captions
+    and each decides by itself, as before."""
+    comps = [c for c in _clients.values() if c.kind == "desktop" and c.last_input]
+    if not comps:
+        return None
+    c = max(comps, key=lambda x: x.last_input)
+    return c if time.time() - c.last_input < AT_COMPUTER_S else None
+
+
+def _touched(c, idle: float = 0.0):
+    """He used this computer `idle` seconds ago: if that makes it the one he's at, tell every app."""
+    c.last_input = max(c.last_input, time.time() - max(0.0, idle))
+    _announce_at()
+
+
+def _announce_at():
+    global _at_name
+    cur = at_computer()
+    name = cur.name if cur else None
+    if name != _at_name:
+        _at_name = name
+        _broadcast({"type": "at_computer", "name": name, "label": cur.label if cur else None})
+
+
+def _gets_captions(c, now: float) -> bool:
+    """Should this app see what he said and what Notch answered?"""
+    if c.kind != "desktop":
+        return True                               # phones show the whole conversation
+    at = at_computer()
+    return at is None or at is c or now - c.tool_at < TOOL_REPLY_S
+
+
 def panel_apps() -> list:
     return [{"name": f"{c.name} (computer: {c.label})", "ready": True, "error": "", "tools": sorted(c.tools)}
             for c in _with_tools()]
@@ -392,7 +435,10 @@ def guide() -> str:
         + ("" if len(comps) < 2 else
            " Several computers are connected: use the one he is on. If he typed it on a computer ('typed on ...'), "
            "that one. If he names one (Mac, laptop, PC, Windows), that one. Files live on the computer they're on, so "
-           "find them there. If it's unclear, ask which computer in a few words."))
+           "find them there. If it's unclear, ask which computer in a few words."
+           + (lambda at: f" He is using {at.label} right now (its tools start with {at.name}__): unless he says "
+                         f"otherwise, 'this file', 'my screen', 'open ...' mean that computer." if at else "")
+           (at_computer())))
 
 
 # ---------------- talking to the apps ----------------
@@ -422,7 +468,9 @@ async def _pinger(c: Client):
     while True:
         await asyncio.sleep(20)
         try:
-            await c.send({"type": "ping", "device_online": _device_online(), "computers": computers(), "robot": robot.info()})
+            _announce_at()                        # he may have walked away: "the computer he's at" times out
+            await c.send({"type": "ping", "device_online": _device_online(), "computers": computers(), "robot": robot.info(),
+                          "at_computer": _at_name})
         except Exception:
             return
 
@@ -580,7 +628,10 @@ def _mirror(entry: dict):
     except RuntimeError:
         return
     msg = {"type": "activity", **{k: entry.get(k) for k in ("kind", "time", "text")}}
+    caption, now = entry.get("kind") in CAPTIONS, time.time()
     for c in list(_clients.values()):
+        if caption and not _gets_captions(c, now):
+            continue                              # he's at another computer: only that one shows it
         loop.create_task(_safe_send(c, msg))
 
 
@@ -953,7 +1004,7 @@ async def client_ws(ws: WebSocket):
                  + (f" ({c.platform}, {len(c.tools)} tools)" if c.tools else ""))
     await c.send({"type": "welcome", "name": c.name, "device_online": _device_online(), "user": config.USER_NAME,
                   "computers": computers(), "device_id": c.device_id, "volume": volume.info(),
-                  "robot": robot.info(), "quiet": alerts.state()})
+                  "robot": robot.info(), "quiet": alerts.state(), "at_computer": _at_name})
     pinger = asyncio.create_task(_pinger(c))
     try:
         while True:
@@ -969,9 +1020,18 @@ async def client_ws(ws: WebSocket):
             elif kind == "tools":
                 c.set_tools(msg.get("tools") or [])
                 activity.log("session", f"{c.label}: tool list updated ({len(c.tools)} tools)")
+            elif kind == "presence":                 # a computer: he touched its keyboard / mouse `idle` s ago
+                try:
+                    _touched(c, float(msg.get("idle") or 0))
+                except (TypeError, ValueError):
+                    pass
             elif kind == "ask":
+                if c.kind == "desktop":
+                    _touched(c)                      # typing to Notch on a computer = he's at it
                 asyncio.create_task(_ask(c, msg))
             elif kind == "ask_audio":
+                if c.kind == "desktop":
+                    _touched(c)
                 asyncio.create_task(_ask_audio(c, msg))
             elif kind == "history":
                 await c.send({"type": "history", "messages": history(msg.get("limit") or 50)})
@@ -1016,6 +1076,8 @@ async def client_ws(ws: WebSocket):
         if _clients.get(c.key) is c:
             _clients.pop(c.key)
             activity.log("session", f"{'computer' if c.kind == 'desktop' else c.kind} disconnected: {c.label}")
+            if c.kind == "desktop":
+                _announce_at()                       # it may have been the one he was at
 
 
 DEVICES_PAGE = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -1038,10 +1100,18 @@ button.quiet{background:none;color:var(--danger);padding:6px 8px}
 <div class="card"><button id="make">Make a pairing code</button><div id="code"></div></div>
 <div class="card" id="list"><span class="small">Loading…</span></div>
 </main><script>
-let pin = localStorage.getItem('notchPin') || '';
+let pin = localStorage.getItem('notchPin') || '', pinRefused = false;
 async function api(path, opts = {}) {
+  const sent = pin;
   const r = await fetch(path, {...opts, headers: {'x-admin-pin': pin, 'content-type': 'application/json'}});
-  if (r.status === 401) { pin = prompt("Enter the ADMIN_PIN from the server's .env") || ''; localStorage.setItem('notchPin', pin); return api(path, opts); }
+  if (r.status === 401) {
+    if (pin && pin !== sent) return api(path, opts);   // another request already got the new PIN
+    if (pinRefused) throw new Error('Admin PIN needed: reload the page to enter it');
+    pin = (prompt("Enter the ADMIN_PIN from the server's .env") || '').trim();
+    localStorage.setItem('notchPin', pin);
+    if (!pin) { pinRefused = true; throw new Error('Admin PIN needed: reload the page to enter it'); }   // cancelled or blocked: stop, don't loop
+    return api(path, opts);
+  }
   return r.json();
 }
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));

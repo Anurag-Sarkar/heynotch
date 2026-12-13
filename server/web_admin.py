@@ -19,11 +19,33 @@ import mcp_store
 router = APIRouter()
 
 
+_PROXY_HEADERS = ("x-forwarded-for", "x-real-ip", "forwarded", "cf-connecting-ip", "cf-ray")
+_bad_pins: dict[str, list[float]] = {}     # who typed a wrong PIN, and when (guessing a short PIN takes many tries)
+
+
+def _who(request: Request) -> str:
+    """The visitor's address: through a tunnel everyone arrives as 127.0.0.1, so use the address the tunnel reports."""
+    return (request.headers.get("cf-connecting-ip") or request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+            or (request.client.host if request.client else "?"))
+
+
 def _allowed(request: Request):
+    import hmac
+    import time
     pin = config.ADMIN_PIN
-    if pin and (request.headers.get("x-admin-pin") == pin or request.query_params.get("pin") == pin):
-        return
-    if not pin and request.client and request.client.host in ("127.0.0.1", "::1", "localhost"):
+    sent = request.headers.get("x-admin-pin") or request.query_params.get("pin") or ""
+    if pin and sent:
+        who, now = _who(request), time.time()
+        recent = [t for t in _bad_pins.get(who, []) if now - t < 300]
+        if len(recent) >= 10:
+            raise HTTPException(429, "Too many wrong PINs. Wait 5 minutes.")
+        if hmac.compare_digest(sent.encode(), pin.encode()):
+            return
+        _bad_pins[who] = recent + [now]
+        if len(_bad_pins) > 1000:                                    # don't grow forever
+            _bad_pins.clear()
+    proxied = any(h in request.headers for h in _PROXY_HEADERS)   # came from the internet through the tunnel
+    if not pin and not proxied and request.client and request.client.host in ("127.0.0.1", "::1", "localhost"):
         return
     raise HTTPException(401, "Open this page on the server computer, or set ADMIN_PIN in .env and enter it.")
 
@@ -128,10 +150,12 @@ PAGE = """<!DOCTYPE html>
 <script>
 let PIN = localStorage.getItem("notchPin") || "";
 async function api(method, path, body) {
+  const sent = PIN;
   const r = await fetch(path, { method, headers: { "Content-Type": "application/json", "X-Admin-Pin": PIN },
                                 body: body ? JSON.stringify(body) : undefined });
   if (r.status === 401) {
-    const p = prompt("Enter the ADMIN_PIN from the server's .env");
+    if (PIN && PIN !== sent) return api(method, path, body);   // another request already got the new PIN
+    const p = (prompt("Enter the ADMIN_PIN from the server's .env") || "").trim();
     if (p) { PIN = p; localStorage.setItem("notchPin", p); return api(method, path, body); }
     throw new Error("Not allowed from this device");
   }

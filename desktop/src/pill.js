@@ -184,13 +184,14 @@ class Pill {
     this.geo = n
       ? { notch: true, notchW: Math.round(d.bounds.width - n.l - n.r), notchH: Math.round(n.top), centre: d.bounds.x + n.l + (d.bounds.width - n.l - n.r) / 2, platform: process.platform }
       : { notch: false, notchW: 0, notchH: sys.IS_MAC ? barH : 0, centre: d.bounds.x + d.bounds.width / 2, platform: process.platform };
+    this.geo.side = this.side();
     if (!this.win || this.win.isDestroyed()) this.create();
     this.push();
   }
 
   create() {
     const win = new BrowserWindow({
-      width: FIXED_W, height: 40, x: Math.round(this.geo.centre - FIXED_W / 2), y: this.display.bounds.y, show: false,
+      ...this.winBounds(40), show: false,
       frame: false, transparent: true, backgroundColor: '#00000000', hasShadow: false, resizable: false, movable: false,
       minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, alwaysOnTop: true, focusable: true,
       roundedCorners: false, title: 'Notch',
@@ -223,6 +224,21 @@ class Pill {
     this.win = win;
   }
 
+  // Where the notch sits: 'top' (centre of the top edge, over the MacBook notch) or 'right' (against the right edge
+  // of the screen, a third of the way down, so it doesn't cover browser tabs). Settings > Notch > Position.
+  side() { return ((this.settings().pill || {}).position === 'right') ? 'right' : 'top'; }
+
+  // The window for a pill of height h. It's always FIXED_W wide; the pill is drawn centred in it (top) or against
+  // its right edge (right), and the empty part lets clicks through.
+  winBounds(h) {
+    const height = Math.max(1, Math.ceil(h));
+    if (this.geo.side === 'right') {
+      const wa = this.display.workArea;
+      return { x: wa.x + wa.width - FIXED_W, y: wa.y + Math.round(wa.height / 3), width: FIXED_W, height };
+    }
+    return { x: Math.round(this.geo.centre - FIXED_W / 2), y: this.display.bounds.y, width: FIXED_W, height };
+  }
+
   // The drawing side says how big the pill is now; the window follows (top centre, over the notch)
   // w: how wide the pill itself is now (for hit-testing); h: how tall the window must be
   resize(w, h) {
@@ -230,7 +246,7 @@ class Pill {
     if (!win || win.isDestroyed()) return;
     if (!w || !h) { this.shape = { w: 0, h: 0 }; if (win.isVisible()) win.hide(); return; }
     this.shape = { w: Math.ceil(w), h: Math.ceil(h) };
-    const bounds = { x: Math.round(this.geo.centre - FIXED_W / 2), y: this.display.bounds.y, width: FIXED_W, height: Math.ceil(h) };
+    const bounds = this.winBounds(h);
     const now = win.getBounds();
     if (now.x !== bounds.x || now.y !== bounds.y || now.width !== bounds.width || now.height !== bounds.height) win.setBounds(bounds);
     if (!win.isVisible()) win.showInactive();
@@ -240,7 +256,9 @@ class Pill {
   shapeRect(margin = 0) {
     const w = (this.shape && this.shape.w) || 0;
     const h = (this.shape && this.shape.h) || 0;
-    return { x: this.geo.centre - w / 2 - margin, y: this.display.bounds.y, w: w + margin * 2, h: h + margin };
+    const b = this.winBounds(h);
+    if (this.geo.side === 'right') return { x: b.x + b.width - w - margin, y: b.y - margin, w: w + margin, h: h + margin * 2 };
+    return { x: this.geo.centre - w / 2 - margin, y: b.y, w: w + margin * 2, h: h + margin };
   }
 
   // Mouse events: taken while the pill is open, while the pointer is over it, or while a file is being dragged
@@ -261,6 +279,10 @@ class Pill {
   view() {
     const st = this.settings();
     const p = st.pill || {};
+    if (this.geo.side !== this.side()) {             // the position setting changed: move there now
+      this.geo = { ...this.geo, side: this.side() };
+      setImmediate(() => { if (this.shape && this.shape.w) this.resize(this.shape.w, this.shape.h); });
+    }
     return {
       ...this.s,
       geo: this.geo,
@@ -328,6 +350,7 @@ class Pill {
     const mode = this.captions();
     if (mode === 'never' || this.quiet() || ex.source === 'phone') return false;
     if (!this.userActive()) return false;
+    if (this.hooks.elsewhere && this.hooks.elsewhere()) return false;   // he's at another computer: it shows there
     return mode === 'always' || hint;
   }
 

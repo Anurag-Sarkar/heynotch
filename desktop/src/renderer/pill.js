@@ -245,7 +245,9 @@ function cardHtml(c) {
 function render() {
   if (!S) return;
   const view = viewOf(S);
-  const g = S.geo;
+  const onRight = S.geo.side === 'right';          // against the right edge: no notch to hug, a plain floating tab
+  const g = onRight ? { ...S.geo, notch: false, platform: 'side' } : S.geo;
+  document.body.classList.toggle('right', onRight);
   const open = !['idle', 'hidden'].includes(view);
   const m = mood(S, view);
   island.className = `${open ? 'open' : ''} ${m}${dragging ? ' dragging' : ''}${view === 'glance' ? ' glancing' : ''}`.trim();

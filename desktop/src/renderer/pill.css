@@ -191,3 +191,8 @@ kbd { font: 10.5px var(--sans); color: var(--ink3); border: 1px solid var(--ink4
 .glance .gl { flex: 1; }
 .gstop { margin-left: auto; flex: none; }
 @keyframes recpulse { 50% { opacity: .45; } }
+
+/* ---------- on the right edge of the screen (Settings > Notch > Position: Right) ---------- */
+body.right #shape { left: auto; right: 0; transform: none; }
+body.right #island { border-radius: var(--r, 12px) 0 0 var(--r, 12px); }
+body.right .sh { display: none; }

@@ -33,8 +33,13 @@ class Connection extends EventEmitter {
     this.computers = [];
     this.robot = null;               // {online, fw, rssi, uptime, muted, ip}
     this.quiet = { until: 0, prefs: {} };
+    this.myName = '';                // what the server calls this computer
+    this.atComputer = null;          // the computer he's at (server's view), or null = not known
     this.stopped = false;
   }
+
+  // He's using another computer right now (the server knows from keyboard / mouse): don't show captions here
+  elsewhere() { return !!(this.state === 'connected' && this.atComputer && this.myName && this.atComputer !== this.myName); }
 
   status() {
     return { state: this.state, error: this.error, deviceOnline: this.deviceOnline, url: this.url || '', user: this.user,
@@ -102,6 +107,8 @@ class Connection extends EventEmitter {
           this.user = msg.user || '';
           if (msg.robot) this.robot = msg.robot;
           if (msg.quiet) this.quiet = msg.quiet;
+          this.myName = msg.name || '';
+          this.atComputer = msg.at_computer || null;
           this.setState('connected');
           if (msg.volume) this.emit('volume', msg.volume);
           break;
@@ -116,6 +123,7 @@ class Connection extends EventEmitter {
           this.deviceOnline = !!msg.device_online;
           this.computers = msg.computers || this.computers;
           if (msg.robot) this.robot = msg.robot;
+          if ('at_computer' in msg) this.atComputer = msg.at_computer || null;
           this.send({ type: 'pong' });
           this.emit('status', this.status());
           break;
@@ -143,6 +151,10 @@ class Connection extends EventEmitter {
         case 'job_stop':                // stop a second-brain job (from the phone / Home)
         case 'rule_toggle':             // switch a watched-folder rule
           this.emit(msg.type, msg);
+          break;
+        case 'at_computer':             // he moved to another computer (or walked away: name null)
+          this.atComputer = msg.name || null;
+          this.emit('at_computer', this.atComputer);
           break;
         case 'quiet_state':             // Do Not Disturb / alert types changed
           this.quiet = { until: msg.until || 0, prefs: msg.prefs || {} };

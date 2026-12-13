@@ -23,6 +23,7 @@ function defaults() {
       enabled: true,
       idleEyes: sys.IS_MAC,                      // Notch's eyes beside the notch when nothing's going on
       captions: 'computer',                      // computer | always | never
+      position: 'top',                           // top (centre, over the notch) | right (against the right edge)
       quietInMeetings: true,                     // no captions while Zoom is in a meeting / sharing
       quiet: false,                              // no captions at all for now (menu bar > Quiet)
       shortcut: '',                              // '' = Option+Z (Mac) / Ctrl+Alt+Space (Windows)
