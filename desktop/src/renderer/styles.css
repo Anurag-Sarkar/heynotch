@@ -260,6 +260,29 @@ details.adv { margin-top: 10px; }
 .sicard .scol .btn { align-self: flex-start; }
 .sserver { padding: 3px 8px; font-size: 12.5px; width: 220px; }
 .serr { color: var(--danger); font-size: 13px; }
+/* the welcome screen: a computer that isn't signed in sees only this */
+.welcome { position: fixed; inset: 0; z-index: 8; background: var(--bg); display: flex; align-items: center; justify-content: center; overflow-y: auto; }
+.welcome .wdrag { position: fixed; top: 0; left: 0; right: 0; height: 44px; -webkit-app-region: drag; }
+.wbox { width: 360px; max-width: calc(100% - 48px); display: flex; flex-direction: column; align-items: stretch; gap: 10px; text-align: center; padding: 48px 0; animation: rise .3s ease-out; }
+.wbox .mark { align-self: center; margin-bottom: 18px; }
+.mark.xl { width: 76px; height: 56px; border-radius: 18px; gap: 12px; }
+.mark.xl i { width: 10px; height: 24px; border-radius: 5px; animation: blink 6s infinite; }
+.wstep { color: var(--ink3); font-size: 11.5px; letter-spacing: .08em; text-transform: uppercase; }
+.wtitle { font: 400 34px/1.15 var(--serif); margin: 0; letter-spacing: -.01em; }
+.wlead { color: var(--ink2); font-size: 14px; line-height: 1.6; margin: 2px 0 14px; }
+.wseg { display: flex; background: var(--surface2); border-radius: 10px; padding: 3px; margin-bottom: 4px; }
+.wseg button { flex: 1; border: 0; background: none; padding: 7px; border-radius: 8px; color: var(--ink2); font: inherit; font-size: 13.5px; cursor: pointer; }
+.wseg button.on { background: var(--surface); color: var(--ink); box-shadow: var(--shadow); }
+.wbox input, .wcode input { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 11px 13px; color: var(--ink); font: inherit; outline: none; text-align: left; }
+.wbox input:focus { border-color: var(--ink3); }
+.wbox .btn.wide { width: 100%; justify-content: center; padding: 11px; margin-top: 4px; font-size: 14.5px; }
+.wbox .serr { text-align: left; }
+.wskip { align-self: center; margin-top: 2px; }
+.wfoot { color: var(--ink3); font-size: 12px; margin-top: 14px; }
+.wcode { display: flex; gap: 8px; }
+.wcode[hidden] { display: none; }
+.wcode input { flex: 1; letter-spacing: .12em; }
+.welcoming .modal { z-index: 12; }
 .pcard p.sub { color: var(--ink2); font-size: 13.5px; margin: 2px 0 12px; }
 .pcard .sub { color: var(--ink3); font-size: 12.5px; }
 .pcard .prow { display: flex; gap: 8px; margin-bottom: 10px; }

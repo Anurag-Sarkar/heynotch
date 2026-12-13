@@ -62,6 +62,7 @@ function renderStatus() {
   $('#dot').title = st.error || '';
   $('#stateText').textContent = text;
   document.body.classList.toggle('off', st.state !== 'connected');
+  renderWelcome();
   $('#foot').textContent = st.state === 'connected' ? '' : neverPaired() ? 'Not signed in' : (st.error || 'Not connected to Notch');
   updateSend();
   if (st.state === 'connected' && !historyLoaded) { historyLoaded = true; loadConversations(); loadPins(); renderHome(); }
@@ -1192,6 +1193,7 @@ async function bleLook(manual = false) {
     ble.found = r;
     ble.hidden = false;
     drawBleCard();
+    if (welcomeStep === 'connect') renderWelcome();
     if (manual) bleSetup(); else notch.bleFound(r);
   } else if (manual) {
     const why = r && r.error ? `<br><span class="hint">${esc(r.error)}</span>` : '';
@@ -1345,6 +1347,7 @@ async function bleDone(tk) {
     if (!ok) await new Promise((res) => setTimeout(res, 3000));
   }
   if ($('#modal').hidden) return;
+  if (ok) { welcomeStep = ''; renderWelcome(); }               // step 2 done: into the app
   showModal(ok
     ? `<span class="mark lg"><i></i><i></i></span><h2 style="margin-top:16px">Notch is ready</h2><p>${esc(ble.serial)} is in your account and online. Say "Hey Notch".</p><div class="actions"><button class="btn primary" data-x>Done</button></div>`
     : '<h2>Almost there</h2><p>Notch joined your Wi-Fi but hasn\'t signed in yet. Give it a minute. If its screen shows a code, type it in the Notch app.</p><div class="actions"><button class="btn primary" data-x>OK</button></div>');
@@ -1375,13 +1378,16 @@ function bindSignIn(box, id, redraw) {
     if (r.error) { err.textContent = r.error; err.hidden = false; $(`#${id}Go`, box).disabled = false; return; }
     toast(`Signed in as ${r.email}`);
     signCreate = false;                               // next time (after signing out) it's "Sign in"
+    if ($('#welcome')) welcomeStep = 'wait';          // the welcome screen says "Connecting…" until it knows more
     S = await notch.state();
     renderStatus();
     afterSignIn();
   };
   $(`#${id}Go`, box).onclick = go;
   $(`#${id}Pass`, box).onkeydown = (e) => { if (e.key === 'Enter') go(); };
-  $$('[data-signmode]', box).forEach((b) => { b.onclick = () => { signCreate = b.dataset.signmode === 'up'; redraw(); }; });
+  $$('[data-signmode]', box).forEach((b) => {
+    b.onclick = () => { signDraft = ($(`#${id}Email`, box) || {}).value || signDraft; signCreate = b.dataset.signmode === 'up'; redraw(); };
+  });
   $$('[data-signserver]', box).forEach((b) => {
     b.onclick = () => {
       const host = $(`#${id}Host`, box);
@@ -1398,16 +1404,75 @@ function bindSignIn(box, id, redraw) {
 async function afterSignIn() {
   for (let i = 0; i < 40 && !connected(); i++) await new Promise((r) => setTimeout(r, 250));
   if (view === 'settings') renderSettings();
-  if (!connected()) return;
+  if (!connected()) { welcomeStep = ''; renderWelcome(); return; }
   const r = await notch.server({ type: 'robots' });
   home.robots = r && Array.isArray(r.robots) ? r.robots : null;
   if (view === 'home') renderHome();
-  if (home.robots && !home.robots.length) {
-    showModal(`<span class="mark lg"><i></i><i></i></span><h2 style="margin-top:16px">Connect your Notch</h2>
-      <p>There's no Notch in your account yet. Turn it on and keep it close to this computer: its screen says <b>Set me up in Notch app</b>.</p>
-      <div class="actions"><button class="btn" data-x>Later</button><button class="btn primary" id="robFindM">Find my Notch</button></div>`);
-    $('#robFindM').onclick = () => bleLook(true);
+  welcomeStep = home.robots && !home.robots.length ? 'connect' : '';
+  renderWelcome();
+  if (welcomeStep === 'connect' && !S.selftest) bleLook(false);     // look for it straight away
+}
+
+// ---------------- welcome: a computer that isn't signed in sees only this ----------------
+// 1. Sign in (or make the account)  2. Connect your Notch (when the account has none; Bluetooth set-up)  3. the app.
+let welcomeStep = '';            // '' = from the state (not signed in = sign in); 'wait' = connecting; 'connect' = step 2
+let signDraft = '';              // the email he typed, kept when switching between Sign in / Create account
+function renderWelcome() {
+  if (!S) return;
+  let el = document.getElementById('welcome');
+  const step = welcomeStep === 'wait' ? 'wait'
+    : welcomeStep === 'connect' ? (ble.found ? 'found' : 'connect')
+      : neverPaired() ? (signCreate ? 'up' : 'in') : '';
+  if (!step) { if (el) el.remove(); document.body.classList.remove('welcoming'); return; }
+  if (!el) { el = document.createElement('div'); el.id = 'welcome'; el.className = 'welcome'; document.body.appendChild(el); }
+  document.body.classList.add('welcoming');
+  if (el.dataset.step === step) return;                       // keep what he's typing
+  el.dataset.step = step;
+  const top = '<div class="wdrag"></div><div class="wbox"><span class="mark xl" aria-hidden="true"><i></i><i></i></span>';
+  const email = S.settings.account && S.settings.account.email;
+  if (step === 'wait') {
+    el.innerHTML = `${top}<h1 class="wtitle">Connecting…</h1><p class="wlead">Signing this computer in to your Notch.</p></div>`;
+    return;
   }
+  if (step === 'connect' || step === 'found') {
+    const found = step === 'found';
+    el.innerHTML = `${top}<div class="wstep">Step 2 of 2</div>
+      <h1 class="wtitle">${found ? 'Found your Notch' : 'Connect your Notch'}</h1>
+      <p class="wlead">${found ? `<b>${esc(ble.found.name)}</b> is nearby. Notch Desktop gives it your Wi-Fi and adds it to your account: the Wi-Fi password is all you type.`
+        : 'Turn your Notch on and keep it close to this computer. Its screen says <b>Set me up in Notch app</b>.'}</p>
+      <button class="btn primary wide" id="obFind">${found ? 'Set it up' : 'Find my Notch'}</button>
+      <button class="link wskip" id="obSkip">Skip for now</button>
+      ${email ? `<div class="wfoot">Signed in as ${esc(email)}</div>` : ''}</div>`;
+    $('#obFind').onclick = () => (found ? bleSetup() : bleLook(true));
+    $('#obSkip').onclick = () => { welcomeStep = ''; renderWelcome(); if (view === 'home') renderHome(); };
+    return;
+  }
+  const up = step === 'up';
+  el.innerHTML = `${top}<div class="wstep">${up ? 'Step 1 of 2' : '&nbsp;'}</div>
+    <h1 class="wtitle">${up ? 'Make your Notch account' : 'Welcome to Notch'}</h1>
+    <p class="wlead">${up ? 'One account for your Notch, and every computer and phone you use with it.'
+      : 'Sign in to connect this computer to your Notch. Then it can open apps, find files and do things here when you ask.'}</p>
+    <div class="wseg"><button data-signmode="in" class="${up ? '' : 'on'}">Sign in</button><button data-signmode="up" class="${up ? 'on' : ''}">Create account</button></div>
+    <input id="obEmail" type="email" placeholder="Email" autocomplete="username" spellcheck="false" value="${esc(signDraft)}">
+    <input id="obPass" type="password" placeholder="${up ? 'Password (8 characters or more)' : 'Password'}" autocomplete="${up ? 'new-password' : 'current-password'}">
+    <div class="serr" id="obErr" hidden></div>
+    <button class="btn primary wide" id="obGo">${up ? 'Create account' : 'Sign in'}</button>
+    <div class="wfoot">Server: <span id="obHost">${esc(hostOf(signAt()))}</span> <button class="link" data-signserver>Change</button>
+      · <button class="link" id="obCode">Have a pairing code?</button></div>
+    <div class="wcode" id="obCodeBox" hidden><input id="obCodeIn" placeholder="6-digit code" inputmode="numeric" autocomplete="one-time-code" maxlength="9"><button class="btn" id="obCodeGo">Connect</button></div></div>`;
+  bindSignIn(el, 'ob', () => { el.dataset.step = ''; renderWelcome(); });
+  $('#obCode').onclick = () => { $('#obCodeBox').hidden = false; $('#obCodeIn').focus(); };
+  const code = async () => {
+    const r = await notch.redeem(signAt(), $('#obCodeIn').value);
+    if (r.error) { $('#obErr').textContent = r.error; $('#obErr').hidden = false; return; }
+    welcomeStep = 'wait';
+    S = await notch.state();
+    renderStatus();
+    afterSignIn();
+  };
+  $('#obCodeGo').onclick = code;
+  $('#obCodeIn').onkeydown = (e) => { if (e.key === 'Enter') code(); };
+  setTimeout(() => { const f = $(signDraft ? '#obPass' : '#obEmail'); if (f) f.focus(); }, 50);
 }
 
 async function confirmSignOut() {
@@ -1425,15 +1490,10 @@ async function confirmSignOut() {
   };
 }
 
-// Home when not signed in: the sign-in card
+// Home when not signed in: nothing (the welcome screen covers the window)
 function drawPairCard() {
   const el = $('#hpair');
-  if (!el) return;
-  if (!neverPaired()) { el.innerHTML = ''; return; }
-  if ($('#hEmail', el) && el.dataset.mode === String(signCreate)) return;     // keep what he's typing
-  el.dataset.mode = String(signCreate);
-  el.innerHTML = signInForm('h');
-  bindSignIn(el, 'h', () => { el.innerHTML = ''; drawPairCard(); });
+  if (el) el.innerHTML = '';
 }
 
 async function renderHome() {

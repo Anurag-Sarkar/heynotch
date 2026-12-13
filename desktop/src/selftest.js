@@ -414,26 +414,36 @@ module.exports.run = async ({ app, win, settings, conn, runTool, state, pill, dr
   }
 
   // window screenshot
-  // Sign in from Home on a computer that isn't signed in (NOTCH_SIGNIN="email password", at NOTCH_DEFAULT_SERVER, a test
-  // server with no accounts yet): make the account, see "Connect your Notch", sign out (refused now), sign in again.
+  // The welcome screen of a computer that isn't signed in (NOTCH_SIGNIN="email password", at NOTCH_DEFAULT_SERVER, a
+  // test server with no accounts): make the account, step 2 "Connect your Notch", skip, sign out (refused, welcome
+  // again), wrong password, sign in again.
   if (process.env.NOTCH_SIGNIN) {
     const js = (code) => win.webContents.executeJavaScript(code);
     const pause = (ms) => new Promise((r) => setTimeout(r, ms));
     const check = (name, pass, output = '') => report.push({ pass: !!pass, name: `account: ${name}`, args: '', output: String(output).slice(0, 300) });
+    const shot = async (name) => {
+      if (!process.env.NOTCH_SNAPSHOT) return;
+      await pause(500); win.webContents.invalidate(); await pause(150);
+      fs.writeFileSync(process.env.NOTCH_SNAPSHOT.replace(/\.png$/, `-${name}.png`), (await win.webContents.capturePage()).toPNG());
+    };
     const [email, password] = process.env.NOTCH_SIGNIN.split(' ');
     const waitFor = async (expr, ms = 10000) => { for (let i = 0; i < ms / 250; i++) { if (await js(expr)) return true; await pause(250); } return false; };
-    await js("document.querySelector('[data-view=home]').click()");
-    await pause(1500);
-    check('Home asks to sign in', await js("!!document.getElementById('hEmail')"), await js("(document.getElementById('stateText') || {}).textContent"));
-    await js("document.querySelector('#hpair [data-signmode=up]').click()");
-    await pause(300);
-    await js(`document.getElementById('hEmail').value = ${JSON.stringify(email)}; document.getElementById('hPass').value = ${JSON.stringify(password)}; document.getElementById('hGo').click()`);
+    win.setSize(1000, 680); win.webContents.setBackgroundThrottling(false); win.showInactive();
+    check('not signed in: only the welcome screen', await waitFor("!!document.getElementById('welcome') && !!document.getElementById('obEmail')"),
+      await js("(document.getElementById('welcome') || {}).textContent || ''"));
+    await shot('welcome');
+    await js("document.querySelector('#welcome [data-signmode=up]').click()");
+    await pause(400);
+    await shot('welcome-create');
+    await js(`document.getElementById('obEmail').value = ${JSON.stringify(email)}; document.getElementById('obPass').value = ${JSON.stringify(password)}; document.getElementById('obGo').click()`);
     for (let i = 0; i < 40 && conn.status().state !== 'connected'; i++) await pause(250);
     const st = settings.get();
     check('made the account and connected', conn.status().state === 'connected' && st.account && st.account.email === email && !!st.token && !!st.deviceId,
       `${conn.status().state} · ${st.account && st.account.email} · token ${st.token ? 'yes' : 'no'}`);
-    check('no Notch in the account: asks to connect one', await waitFor("/Connect your Notch/.test(document.getElementById('modalCard').textContent) && !document.getElementById('modal').hidden"));
-    await js("document.querySelector('#modalCard [data-x]').click()");
+    check('step 2: connect your Notch (none in the account)', await waitFor("/Connect your Notch/.test((document.getElementById('welcome') || {}).textContent || '')"));
+    await shot('welcome-connect');
+    await js("document.getElementById('obSkip').click()");
+    check('skip: the app, with "Connect your Notch" on Home', await waitFor("!document.getElementById('welcome') && !!document.getElementById('robFind')"));
     await js("document.querySelector('[data-view=settings]').click()");
     await pause(300);
     await js("document.querySelector('[data-s=pairing]').click()");
@@ -446,15 +456,16 @@ module.exports.run = async ({ app, win, settings, conn, runTool, state, pill, dr
     await pause(1500);
     const so = settings.get();
     check('signed out: token gone, the server turns this computer away', !so.token && !so.account && conn.status().state === 'refused', `${conn.status().state} · ${conn.status().error}`);
-    await js("document.querySelector('[data-view=home]').click()");
-    await pause(800);
-    check('Home asks to sign in again', await js("!!document.getElementById('hEmail')"));
-    await js(`document.getElementById('hEmail').value = ${JSON.stringify(email)}; document.getElementById('hPass').value = 'wrong-password'; document.getElementById('hGo').click()`);
-    check('a wrong password says so', await waitFor("!document.getElementById('hErr').hidden && /wrong/i.test(document.getElementById('hErr').textContent)"));
-    await js(`document.getElementById('hPass').value = ${JSON.stringify(password)}; document.getElementById('hGo').click()`);
+    check('signed out: the welcome screen again', await waitFor("!!document.getElementById('obEmail')"));
+    await js(`document.getElementById('obEmail').value = ${JSON.stringify(email)}; document.getElementById('obPass').value = 'wrong-password'; document.getElementById('obGo').click()`);
+    check('a wrong password says so', await waitFor("!document.getElementById('obErr').hidden && /wrong/i.test(document.getElementById('obErr').textContent)"));
+    await shot('welcome-wrong');
+    await js(`document.getElementById('obPass').value = ${JSON.stringify(password)}; document.getElementById('obGo').click()`);
     for (let i = 0; i < 40 && conn.status().state !== 'connected'; i++) await pause(250);
     check('signed in again', conn.status().state === 'connected' && (settings.get().account || {}).email === email);
-    await js("document.querySelector('#modalCard [data-x]') && document.querySelector('#modalCard [data-x]').click()");
+    await waitFor("/Connect your Notch/.test((document.getElementById('welcome') || {}).textContent || '')", 5000);
+    await js("document.getElementById('obSkip') && document.getElementById('obSkip').click()");
+    await js("document.querySelector('[data-view=home]').click()");
   }
 
   // Bluetooth set-up screens with a pretend robot in the page (no radio needed). NOTCH_BLETEST_ROBOT = a command that

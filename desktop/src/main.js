@@ -931,7 +931,7 @@ app.whenReady().then(async () => {
   createTray();
   conn.start();
   // Notch lives in the notch and the menu bar; the window opens the first time, or when he asks for it
-  if (settings.firstRun || process.argv.includes('--window')) showWindow();
+  if (settings.firstRun || !settings.get().token || process.argv.includes('--window')) showWindow();   // not signed in: show it
   else if (sys.IS_MAC && app.dock) app.dock.hide();
 });
 
