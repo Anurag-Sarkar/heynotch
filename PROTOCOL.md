@@ -28,8 +28,19 @@ A device is paired once and then keeps a long-lived token (store it in the Keych
    Try each URL from the QR in order (2 s timeout each) and keep the first that answers.
 4. Connect with the token (below). A revoked token gets `error` + close code 4401: go back to the pairing screen.
 
-Without any token, only a client on the server's own computer (not through a proxy) is let in (Notch Desktop on the
-same laptop). `DESKTOP_TOKEN` from the server's `.env` still works as a shared token.
+**Signing in (the usual way now).** Notch Desktop and the phone app sign in with the account's email and password:
+`POST /api/account/login` (or `/signup`) `{"email", "password", "name", "kind": "desktop" | "phone"}` →
+`{"session", "token", "device_id", "account": {"email", "owner"}}`; the token is used exactly like a paired token.
+Signing out: `POST /api/account/logout` (Bearer session) and ws `{"type":"revoke","id":<device_id>}` for itself.
+
+Without any token, only a client on the server's own computer (not through a proxy) is let in, and only until there's
+an account (or `server/fresh_start.py` ran): after that every computer signs in, the server's own included.
+`DESKTOP_TOKEN` from the server's `.env` still works as a shared token.
+
+**Starting the accounts over** (`server/fresh_start.py`, run on the server's computer, then restart the server): every
+phone and computer is signed out, robots leave their accounts, and the accounts go (`--keep-accounts` keeps them and
+only ends sign-ins). Backups in `data/backup-fresh-<date>/`. Notch's memory, chats and settings are kept: the next
+account made is the owner of the same Notch.
 
 ## 2. The live connection
 

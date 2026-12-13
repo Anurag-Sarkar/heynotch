@@ -6,7 +6,7 @@ const { app, safeStorage } = require('electron');
 const sys = require('./sys');
 const { defaultFolders, systemFolder, pretty } = require('./tools/paths');
 
-const SECRETS = [['token'], ['upscaler', 'stabilityKey']];
+const SECRETS = [['token'], ['session'], ['upscaler', 'stabilityKey']];
 // Where Notch lives on the internet: a new computer pairs here with just a code (Change… for a server at home)
 const DEFAULT_SERVER = process.env.NOTCH_DEFAULT_SERVER || 'https://notch.heynotch.in';
 
@@ -32,6 +32,9 @@ function defaults() {
     },
     serverUrl: process.env.NOTCH_SERVER || 'http://localhost:8765',
     token: '',
+    session: '',                                 // the account sign-in (signing out ends it on the server)
+    account: null,                               // { email, owner } once signed in
+    deviceId: '',                                // this computer in the account's devices
     device: process.platform === 'win32' ? 'pc' : 'desktop',      // tool prefix: two computers must not share one
     label: computerName(),
     paused: false,

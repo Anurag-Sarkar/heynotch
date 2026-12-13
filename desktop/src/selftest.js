@@ -414,20 +414,47 @@ module.exports.run = async ({ app, win, settings, conn, runTool, state, pill, dr
   }
 
   // window screenshot
-  // a fresh computer pairs from Home with just a code (NOTCH_PAIR_CODE from a test server = NOTCH_DEFAULT_SERVER)
-  if (process.env.NOTCH_PAIR_CODE) {
+  // Sign in from Home on a computer that isn't signed in (NOTCH_SIGNIN="email password", at NOTCH_DEFAULT_SERVER, a test
+  // server with no accounts yet): make the account, see "Connect your Notch", sign out (refused now), sign in again.
+  if (process.env.NOTCH_SIGNIN) {
     const js = (code) => win.webContents.executeJavaScript(code);
+    const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+    const check = (name, pass, output = '') => report.push({ pass: !!pass, name: `account: ${name}`, args: '', output: String(output).slice(0, 300) });
+    const [email, password] = process.env.NOTCH_SIGNIN.split(' ');
+    const waitFor = async (expr, ms = 10000) => { for (let i = 0; i < ms / 250; i++) { if (await js(expr)) return true; await pause(250); } return false; };
     await js("document.querySelector('[data-view=home]').click()");
-    await new Promise((r) => setTimeout(r, 1500));
-    const card = await js("!!document.getElementById('hpCode')");
-    if (card) await js(`document.getElementById('hpCode').value = ${JSON.stringify(process.env.NOTCH_PAIR_CODE)}; document.getElementById('hpGo').click()`);
-    for (let i = 0; i < 40 && conn.status().state !== 'connected'; i++) await new Promise((r) => setTimeout(r, 250));
-    const s = settings.get();
-    report.push({ pass: card && conn.status().state === 'connected' && !!s.token && s.serverUrl === process.env.NOTCH_DEFAULT_SERVER,
-      name: 'pair from Home with just a code', args: process.env.NOTCH_PAIR_CODE,
-      output: `card ${card} · ${conn.status().state} · ${s.serverUrl} · token ${s.token ? 'yes' : 'no'}` });
-    await new Promise((r) => setTimeout(r, 800));
-    report.push({ pass: !(await js("!!document.getElementById('hpCode')")), name: 'the connect card is gone once paired', args: '', output: '' });
+    await pause(1500);
+    check('Home asks to sign in', await js("!!document.getElementById('hEmail')"), await js("(document.getElementById('stateText') || {}).textContent"));
+    await js("document.querySelector('#hpair [data-signmode=up]').click()");
+    await pause(300);
+    await js(`document.getElementById('hEmail').value = ${JSON.stringify(email)}; document.getElementById('hPass').value = ${JSON.stringify(password)}; document.getElementById('hGo').click()`);
+    for (let i = 0; i < 40 && conn.status().state !== 'connected'; i++) await pause(250);
+    const st = settings.get();
+    check('made the account and connected', conn.status().state === 'connected' && st.account && st.account.email === email && !!st.token && !!st.deviceId,
+      `${conn.status().state} · ${st.account && st.account.email} · token ${st.token ? 'yes' : 'no'}`);
+    check('no Notch in the account: asks to connect one', await waitFor("/Connect your Notch/.test(document.getElementById('modalCard').textContent) && !document.getElementById('modal').hidden"));
+    await js("document.querySelector('#modalCard [data-x]').click()");
+    await js("document.querySelector('[data-view=settings]').click()");
+    await pause(300);
+    await js("document.querySelector('[data-s=pairing]').click()");
+    await pause(500);
+    check('Settings shows who is signed in', await js(`document.getElementById('scontent').textContent.includes(${JSON.stringify(email)})`));
+    await js("document.getElementById('sSignOut').click()");
+    await pause(300);
+    await js("document.getElementById('mSignOut').click()");
+    for (let i = 0; i < 40 && conn.status().state === 'connected'; i++) await pause(250);
+    await pause(1500);
+    const so = settings.get();
+    check('signed out: token gone, the server turns this computer away', !so.token && !so.account && conn.status().state === 'refused', `${conn.status().state} · ${conn.status().error}`);
+    await js("document.querySelector('[data-view=home]').click()");
+    await pause(800);
+    check('Home asks to sign in again', await js("!!document.getElementById('hEmail')"));
+    await js(`document.getElementById('hEmail').value = ${JSON.stringify(email)}; document.getElementById('hPass').value = 'wrong-password'; document.getElementById('hGo').click()`);
+    check('a wrong password says so', await waitFor("!document.getElementById('hErr').hidden && /wrong/i.test(document.getElementById('hErr').textContent)"));
+    await js(`document.getElementById('hPass').value = ${JSON.stringify(password)}; document.getElementById('hGo').click()`);
+    for (let i = 0; i < 40 && conn.status().state !== 'connected'; i++) await pause(250);
+    check('signed in again', conn.status().state === 'connected' && (settings.get().account || {}).email === email);
+    await js("document.querySelector('#modalCard [data-x]') && document.querySelector('#modalCard [data-x]').click()");
   }
 
   // Bluetooth set-up screens with a pretend robot in the page (no radio needed). NOTCH_BLETEST_ROBOT = a command that
@@ -447,7 +474,7 @@ module.exports.run = async ({ app, win, settings, conn, runTool, state, pill, dr
       const st = { status: { state: 'ready', why: '' }, fns: [] };
       const notify = (s) => { st.status = s; st.fns.forEach((f) => f({ target: { value: dv(s) } })); };
       const ch = {
-        [BLE.info]: { readValue: async () => dv({ serial: 'NTCH-B1E001', fw: '2.1.0', mode: 'wifi', wifi: '' }) },
+        [BLE.info]: { readValue: async () => dv({ serial: ${JSON.stringify(process.env.NOTCH_BLETEST_SERIAL || 'NTCH-B1E001')}, fw: '2.1.0', mode: 'wifi', wifi: '' }) },
         [BLE.nets]: { readValue: async () => dv([{ s: 'Home WiFi', r: -48, l: 1 }, { s: 'Cafe', r: -66, l: 0 }, { s: 'Neighbour', r: -81, l: 1 }]) },
         [BLE.status]: { readValue: async () => dv(st.status), startNotifications: async () => {}, addEventListener: (_e, f) => st.fns.push(f) },
         [BLE.control]: { writeValueWithResponse: async (buf) => {
@@ -456,7 +483,7 @@ module.exports.run = async ({ app, win, settings, conn, runTool, state, pill, dr
           else if (c.cmd === 'join') { notify({ state: 'joining', why: c.s }); setTimeout(() => notify(c.p === 'right-password' ? { state: 'joined', why: c.s } : { state: 'failed', why: 'Wrong password?' }), 600); }
         } },
       };
-      const device = { id: 'fake', name: 'Notch-B1E001', gatt: { connect: async () => ({ getPrimaryService: async () => ({ getCharacteristic: async (u) => ch[u] }) }), disconnect() {} } };
+      const device = { id: 'fake', name: ${JSON.stringify('Notch-' + (process.env.NOTCH_BLETEST_SERIAL || 'NTCH-B1E001').slice(5))}, gatt: { connect: async () => ({ getPrimaryService: async () => ({ getCharacteristic: async (u) => ch[u] }) }), disconnect() {} } };
       Object.defineProperty(navigator, 'bluetooth', { configurable: true, value: { requestDevice: async () => device } });
     })()`);
     await js("document.querySelector('[data-view=home]').click()");

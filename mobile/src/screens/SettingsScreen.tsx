@@ -185,11 +185,17 @@ export function SettingsScreen({
     s.state === "connected" ? c.ok : s.state === "offline" ? c.danger : c.warn;
 
   const unpairSelf = async () => {
-    const ok = await confirm(
-      Platform.OS === "web" ? "Unpair this browser?" : "Unpair this phone?",
-      `Notch will forget this ${Platform.OS === "web" ? "browser" : "phone"}. To use it again, pair it with a new code from Notch Desktop.`,
-      "Unpair",
-    );
+    const ok = signedIn
+      ? await confirm(
+          "Sign out?",
+          `This ${Platform.OS === "web" ? "browser" : "phone"} leaves your Notch account. Sign in again to use it.`,
+          "Sign out",
+        )
+      : await confirm(
+          Platform.OS === "web" ? "Unpair this browser?" : "Unpair this phone?",
+          `Notch will forget this ${Platform.OS === "web" ? "browser" : "phone"}. To use it again, pair it with a new code from Notch Desktop.`,
+          "Unpair",
+        );
     if (ok) onUnpair();
   };
 
@@ -482,9 +488,11 @@ export function SettingsScreen({
           <Section>
             <Row
               label={
-                Platform.OS === "web"
-                  ? "Unpair this browser"
-                  : "Unpair this phone"
+                signedIn
+                  ? "Sign out"
+                  : Platform.OS === "web"
+                    ? "Unpair this browser"
+                    : "Unpair this phone"
               }
               danger
               center

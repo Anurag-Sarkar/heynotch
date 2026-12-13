@@ -645,11 +645,47 @@ async function redeem(address, code) {
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) return { error: body.detail || `The server said ${res.status}.` };
-    applySettings({ serverUrl: base, token: body.token });
+    applySettings({ serverUrl: base, token: body.token, deviceId: body.device_id || '' });
     return { ok: true };
   } catch (e) {
     return { error: e.name === 'TimeoutError' ? 'No answer from that address.' : e.message };
   }
+}
+
+// Sign in to (or make) a Notch account: this computer becomes one of the account's devices
+async function signIn(address, email, password, create) {
+  let base = String(address || '').trim().replace(/\/+$/, '') || DEFAULT_SERVER;
+  if (!/^https?:\/\//i.test(base)) base = (/^(localhost|127\.|192\.168\.|10\.)/.test(base) ? 'http://' : 'https://') + base;
+  if (!String(email || '').trim() || !password) return { error: 'Enter your email and password.' };
+  try {
+    const res = await fetch(`${base}/api/account/${create ? 'signup' : 'login'}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(12000),
+      body: JSON.stringify({ email: String(email).trim(), password, name: settings.get().label, kind: 'desktop' }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || !body.token) return { error: body.detail || `The server said ${res.status}.` };
+    const account = { email: (body.account && body.account.email) || String(email).trim().toLowerCase(), owner: !!(body.account && body.account.owner) };
+    applySettings({ serverUrl: base, token: body.token, session: body.session || '', account, deviceId: body.device_id || '' });
+    return { ok: true, email: account.email };
+  } catch (e) {
+    return { error: e.name === 'TimeoutError' ? 'No answer from Notch. Check your internet connection.' : e.message };
+  }
+}
+
+// Sign out: this computer leaves the account (the server forgets its token) and the sign-in ends
+async function signOut() {
+  const s = settings.get();
+  if (conn.status().state === 'connected' && s.deviceId) conn.send({ type: 'revoke', id: s.deviceId, revoke: s.deviceId });
+  if (s.session) {
+    try {
+      await fetch(`${String(s.serverUrl).replace(/\/+$/, '')}/api/account/logout`, {
+        method: 'POST', headers: { authorization: `Bearer ${s.session}` }, signal: AbortSignal.timeout(8000),
+      });
+    } catch { /* offline: the token is forgotten here anyway */ }
+  }
+  await new Promise((r) => setTimeout(r, 300));
+  applySettings({ token: '', session: '', account: null, deviceId: '' });
+  return { ok: true };
 }
 
 // ---------------- IPC from the window ----------------
@@ -678,6 +714,8 @@ function setupIpc() {
   ipcMain.handle('history', async () => conn.request({ type: 'history', limit: 80 }, 'history'));
   ipcMain.handle('pair:code', () => pairCode());
   ipcMain.handle('pair:redeem', (_e, address, code) => redeem(address, code));
+  ipcMain.handle('account:signin', (_e, address, email, password, create) => signIn(address, email, password, !!create));
+  ipcMain.handle('account:signout', () => signOut());
   ipcMain.handle('devices', () => conn.request({ type: 'devices' }, 'devices'));
   ipcMain.handle('devices:revoke', (_e, id) => conn.request({ type: 'revoke', id }, 'devices'));
   ipcMain.handle('reconnect', () => { conn.restart(); return state(); });

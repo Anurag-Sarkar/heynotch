@@ -139,6 +139,11 @@ def owner_id():
     return next((a["id"] for a in _db()["accounts"] if a.get("owner")), None)
 
 
+def signin_required() -> bool:
+    """Every app must sign in: there's an account, or the server was started over (fresh_start.py)."""
+    return bool(owner_id()) or bool(_db().get("signin_required"))
+
+
 def account(acc_id):
     return next((a for a in _db()["accounts"] if a["id"] == acc_id), None)
 

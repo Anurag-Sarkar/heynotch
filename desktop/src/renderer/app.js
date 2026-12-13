@@ -49,21 +49,20 @@ function applyTheme() {
   if (t === 'system') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
 }
 
-// never paired: no token and still the out-of-the-box address (a fresh install somewhere other than the server)
-const neverPaired = () => !connected() && !S.settings.token
-  && String(S.settings.serverUrl || 'http://localhost:8765').replace(/\/+$/, '') === 'http://localhost:8765';
+// not signed in: not connected and no token here, or the server turned this computer away (signed out elsewhere)
+const neverPaired = () => !connected() && (!S.settings.token || S.status.state === 'refused');
 
 function renderStatus() {
   const st = S.status;
   const paused = S.settings.paused;
   let dot = 'bad';
-  let text = neverPaired() ? 'Not connected yet' : (st.error || 'Offline');
-  if (paused) { dot = 'warn'; text = 'Paused'; } else if (st.state === 'connected') { dot = 'ok'; text = st.deviceOnline ? '' : 'Robot offline'; } else if (st.state === 'connecting') { dot = 'warn'; text = 'Connecting…'; } else if (st.state === 'refused') { text = 'Not paired'; }
+  let text = neverPaired() ? 'Not signed in' : (st.error || 'Offline');
+  if (paused) { dot = 'warn'; text = 'Paused'; } else if (st.state === 'connected') { dot = 'ok'; text = st.deviceOnline ? '' : 'Robot offline'; } else if (st.state === 'connecting') { dot = 'warn'; text = 'Connecting…'; } else if (st.state === 'refused') { text = 'Not signed in'; }
   $('#dot').className = `dot ${dot}`;
   $('#dot').title = st.error || '';
   $('#stateText').textContent = text;
   document.body.classList.toggle('off', st.state !== 'connected');
-  $('#foot').textContent = st.state === 'connected' ? '' : neverPaired() ? 'Not connected yet' : (st.error || 'Not connected to Notch');
+  $('#foot').textContent = st.state === 'connected' ? '' : neverPaired() ? 'Not signed in' : (st.error || 'Not connected to Notch');
   updateSend();
   if (st.state === 'connected' && !historyLoaded) { historyLoaded = true; loadConversations(); loadPins(); renderHome(); }
   const isOn = st.state === 'connected';
@@ -394,7 +393,7 @@ $('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') clos
 // ---------------- settings ----------------
 
 const SECTIONS = [
-  ['general', 'General'], ['alerts', 'Alerts & quiet hours'], ['whatsapp', 'WhatsApp'], ['pairing', 'Phone & pairing'], ['abilities', 'What Notch can do'], ['brain', 'Second brain'],
+  ['general', 'General'], ['alerts', 'Alerts & quiet hours'], ['whatsapp', 'WhatsApp'], ['pairing', 'Account & devices'], ['abilities', 'What Notch can do'], ['brain', 'Second brain'],
   ['snippets', 'Snippets & clipboard'], ['localapps', 'Local apps'],
   ['files', 'Files & images'], ['permissions', 'Permissions'], ['about', 'About'],
 ];
@@ -473,12 +472,16 @@ const RENDER = {
       row('Print farm', '', `<div class="seg" data-pseg>${[['all', 'Everything'], ['errors', 'Problems only'], ['off', 'Nothing']].map(([v, l]) => `<button data-v="${v}" class="${(p.printer || 'all') === v ? 'on' : ''}">${l}</button>`).join('')}</div>`),
     ])}`;
   },
-  pairing: () => (connected() ? `<h1>Phone &amp; pairing</h1><p class="lead">Add your phone or another computer, or see what's connected to Notch.</p>
+  pairing: () => (connected() ? `<h1>Account &amp; devices</h1><p class="lead">Your Notch account, and the phones, computers and robot in it.</p>
+    ${group('Account', [row(S.settings.account ? `Signed in as <b>${esc(S.settings.account.email)}</b>` : 'Connected without an account',
+      S.settings.account ? 'This computer is one of your account\'s devices.' : (S.settings.token ? 'Paired with a code.' : 'The server\'s own computer, before accounts.'),
+      '<button class="btn" id="sSignOut">Sign out</button>')])}
     ${group('', [row('Add a device', 'Shows a code for a new phone or computer. Your robot can also give you one: "Hey Notch, pair a new device".', '<button class="btn primary" id="sPair">Add a device</button>'),
       row('Set up a new Notch', 'Finds a robot nearby over Bluetooth, gives it your Wi-Fi and adds it to your account. No code.', '<button class="btn" id="sBle">Set up</button>')])}
     <div class="group-title">Paired devices</div><div class="group" id="sDevices"><div class="row"><div class="grow sub">Loading…</div></div></div>
-    ${connectGroup()}` : `<h1>Phone &amp; pairing</h1><p class="lead">Connect this computer to Notch with a pairing code. Then you can add your phone and other computers here.</p>
-    ${connectGroup()}`),
+    ${connectGroup()}` : `<h1>Account &amp; devices</h1><p class="lead">Sign in to your Notch account. This computer joins it, and Notch can use it.</p>
+    <div id="sSignBox">${signInForm('s')}</div>
+    <details class="adv"><summary>Use a pairing code instead</summary>${connectGroup()}</details>`),
   abilities: () => {
     const groups = {};
     S.catalog.forEach((t) => { (groups[t.category] = groups[t.category] || []).push(t); });
@@ -608,6 +611,9 @@ function bindSettings() {
   const on = (id, fn) => { const el = $(`#${id}`, root); if (el) el.onclick = fn; };
   on('sPair', openPairing);
   on('sBle', () => bleLook(true));
+  on('sSignOut', confirmSignOut);
+  const sbox = $('#sSignBox', root);
+  if (sbox) bindSignIn(sbox, 's', () => { sbox.innerHTML = signInForm('s'); bindSignIn(sbox, 's', () => renderSettings()); });
   on('sReconnect', async () => { S = await notch.reconnect(); renderStatus(); });
   on('sChange', () => { showConnect = true; renderSettings(); });
   on('sChangeDone', () => { showConnect = false; renderSettings(); });
@@ -1205,6 +1211,14 @@ function bleAuto() {
 function drawBleCard() {
   const el = $('#hble');
   if (!el) return;
+  if ((!ble.found || ble.hidden) && connected() && Array.isArray(home.robots) && !home.robots.length && !ble.laterConnect) {
+    el.innerHTML = `<div class="brief pcard"><div class="bhead">Connect your Notch</div>
+      <p class="sub">There's no Notch in your account yet. Turn it on and keep it close to this computer: its screen says <b>Set me up in Notch app</b>.</p>
+      <div class="prow"><button class="btn primary" id="robFind">Find my Notch</button><button class="btn" id="robLater">Later</button></div></div>`;
+    $('#robFind').onclick = () => bleLook(true);
+    $('#robLater').onclick = () => { ble.laterConnect = true; drawBleCard(); };
+    return;
+  }
   if (!ble.found || ble.hidden) { el.innerHTML = ''; return; }
   el.innerHTML = `<div class="brief pcard"><div class="bhead">A new Notch is nearby</div>
     <p class="sub"><b>${esc(ble.found.name)}</b> needs setting up. Notch Desktop gives it your Wi-Fi and adds it to your account over Bluetooth: the Wi-Fi password is all you type.</p>
@@ -1336,24 +1350,90 @@ async function bleDone(tk) {
     : '<h2>Almost there</h2><p>Notch joined your Wi-Fi but hasn\'t signed in yet. Give it a minute. If its screen shows a code, type it in the Notch app.</p><div class="actions"><button class="btn primary" data-x>OK</button></div>');
 }
 
-// Home on a computer that was never paired: one card, a code and Connect (what Settings > Phone & pairing has)
+// ---------------- signing in (Home when not signed in, Settings > Account) ----------------
+let signCreate = false;          // the form makes an account instead of signing in
+let signServer = '';             // an address he typed (Change); else the server it's on, or Notch's own
+const signAt = () => signServer || (S.settings.serverUrl && !/localhost|127\.0\.0\.1/.test(S.settings.serverUrl) ? S.settings.serverUrl : S.defaultServer);
+
+function signInForm(id) {
+  return `<div class="brief pcard sicard" id="${id}Sign"><div class="bhead">${signCreate ? 'Make your Notch account' : 'Sign in to Notch'}</div>
+    <p class="sub">${signCreate ? 'Your account holds your Notch and the computers and phones you use with it.' : 'Use your Notch account. This computer joins it, and Notch can use it.'}</p>
+    <div class="scol"><input id="${id}Email" type="email" placeholder="Email" autocomplete="username" spellcheck="false">
+      <input id="${id}Pass" type="password" placeholder="${signCreate ? 'Password (8 characters or more)' : 'Password'}" autocomplete="${signCreate ? 'new-password' : 'current-password'}">
+      <div class="serr" id="${id}Err" hidden></div>
+      <button class="btn primary" id="${id}Go">${signCreate ? 'Create account' : 'Sign in'}</button></div>
+    <div class="sub">${signCreate ? 'Have an account? <button class="link" data-signmode="in">Sign in</button>' : 'New to Notch? <button class="link" data-signmode="up">Create an account</button>'}
+      · Server: <span id="${id}Host">${esc(hostOf(signAt()))}</span> <button class="link" data-signserver>Change</button></div></div>`;
+}
+
+function bindSignIn(box, id, redraw) {
+  const go = async () => {
+    const err = $(`#${id}Err`, box);
+    err.hidden = true;
+    $(`#${id}Go`, box).disabled = true;
+    const r = await notch.signIn(signAt(), $(`#${id}Email`, box).value, $(`#${id}Pass`, box).value, signCreate);
+    if (r.error) { err.textContent = r.error; err.hidden = false; $(`#${id}Go`, box).disabled = false; return; }
+    toast(`Signed in as ${r.email}`);
+    signCreate = false;                               // next time (after signing out) it's "Sign in"
+    S = await notch.state();
+    renderStatus();
+    afterSignIn();
+  };
+  $(`#${id}Go`, box).onclick = go;
+  $(`#${id}Pass`, box).onkeydown = (e) => { if (e.key === 'Enter') go(); };
+  $$('[data-signmode]', box).forEach((b) => { b.onclick = () => { signCreate = b.dataset.signmode === 'up'; redraw(); }; });
+  $$('[data-signserver]', box).forEach((b) => {
+    b.onclick = () => {
+      const host = $(`#${id}Host`, box);
+      host.outerHTML = `<input id="${id}Server" class="sserver" value="${esc(signAt())}" spellcheck="false">`;
+      b.remove();
+      const inp = $(`#${id}Server`, box);
+      inp.focus();
+      inp.onchange = () => { signServer = inp.value.trim(); };
+    };
+  });
+}
+
+// right after signing in: once connected, no Notch in the account yet = help him connect one
+async function afterSignIn() {
+  for (let i = 0; i < 40 && !connected(); i++) await new Promise((r) => setTimeout(r, 250));
+  if (view === 'settings') renderSettings();
+  if (!connected()) return;
+  const r = await notch.server({ type: 'robots' });
+  home.robots = r && Array.isArray(r.robots) ? r.robots : null;
+  if (view === 'home') renderHome();
+  if (home.robots && !home.robots.length) {
+    showModal(`<span class="mark lg"><i></i><i></i></span><h2 style="margin-top:16px">Connect your Notch</h2>
+      <p>There's no Notch in your account yet. Turn it on and keep it close to this computer: its screen says <b>Set me up in Notch app</b>.</p>
+      <div class="actions"><button class="btn" data-x>Later</button><button class="btn primary" id="robFindM">Find my Notch</button></div>`);
+    $('#robFindM').onclick = () => bleLook(true);
+  }
+}
+
+async function confirmSignOut() {
+  const who = S.settings.account && S.settings.account.email;
+  showModal(`<h2>Sign out?</h2><p>${who ? `This computer leaves ${esc(who)}. ` : ''}Notch can't use it until you sign in again. Your files here stay.</p>
+    <div class="actions"><button class="btn" data-x>Cancel</button><button class="btn danger" id="mSignOut">Sign out</button></div>`);
+  $('#mSignOut').onclick = async () => {
+    closeModal();
+    await notch.signOut();
+    home.robots = null;
+    S = await notch.state();
+    renderStatus();
+    if (view === 'settings') renderSettings();
+    toast('Signed out');
+  };
+}
+
+// Home when not signed in: the sign-in card
 function drawPairCard() {
   const el = $('#hpair');
   if (!el) return;
   if (!neverPaired()) { el.innerHTML = ''; return; }
-  if ($('#hpCode', el)) return;                    // keep what he's typing
-  el.innerHTML = `<div class="brief pcard"><div class="bhead">Connect to Notch</div>
-    <p class="sub">Say <b>"Hey Notch, pair a new device"</b> and type the 6 digits your robot reads out. Or use <b>Add a device</b> in Settings on a phone or computer that's already connected.</p>
-    <div class="prow"><input id="hpCode" placeholder="6-digit code" inputmode="numeric" autocomplete="one-time-code" maxlength="9"><button class="btn primary" id="hpGo">Connect</button></div>
-    <div class="sub">Server: ${esc(hostOf(S.defaultServer || ''))} · <button class="link" id="hpMore">Change</button></div></div>`;
-  const go = async () => {
-    const r = await notch.redeem(S.defaultServer || '', $('#hpCode').value);
-    toast(r.error || 'Connected');
-    if (!r.error) { S = await notch.state(); el.innerHTML = ''; renderStatus(); }
-  };
-  $('#hpGo').onclick = go;
-  $('#hpCode').onkeydown = (e) => { if (e.key === 'Enter') go(); };
-  $('#hpMore').onclick = () => { show('settings'); const b = document.querySelector('[data-s=pairing]'); if (b) b.click(); setTimeout(() => { const s = $('#rAddrShow'); if (s) s.click(); }, 50); };
+  if ($('#hEmail', el) && el.dataset.mode === String(signCreate)) return;     // keep what he's typing
+  el.dataset.mode = String(signCreate);
+  el.innerHTML = signInForm('h');
+  bindSignIn(el, 'h', () => { el.innerHTML = ''; drawPairCard(); });
 }
 
 async function renderHome() {
@@ -1362,7 +1442,9 @@ async function renderHome() {
   try {
     if (connected()) {
       const needBrief = Date.now() - (home.briefAt || 0) > 10 * 60000;
-      const [al, tr, br] = await Promise.all([notch.alerts(), notch.tracking(), needBrief ? notch.server({ type: 'brief' }) : null]);
+      const [al, tr, br, rb] = await Promise.all([notch.alerts(), notch.tracking(), needBrief ? notch.server({ type: 'brief' }) : null,
+        notch.server({ type: 'robots' })]);
+      home.robots = rb && Array.isArray(rb.robots) ? rb.robots : null;     // null: an older server (no such message)
       if (al && Array.isArray(al.items)) home.alerts = al.items;
       if (tr && Array.isArray(tr.reminders)) home.tracking = tr;
       if (br && !br.error) { home.brief = br; home.briefAt = Date.now(); }

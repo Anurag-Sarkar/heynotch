@@ -507,12 +507,15 @@ def _auth(ws: WebSocket, token: str):
             return (None, why) if why else (dev, "")
         if config.DESKTOP_TOKEN and hmac.compare_digest(str(token), config.DESKTOP_TOKEN):
             return None, ""
-        return None, "This device isn't paired with Notch anymore. Pair it again."
+        return None, "This device was signed out of Notch. Sign in again."
     host = ws.client.host if ws.client else ""
-    proxied = any(h in ws.headers for h in ("x-forwarded-for", "x-real-ip", "forwarded"))
-    if host in ("127.0.0.1", "::1", "localhost") and not proxied:
+    proxied = any(h in ws.headers for h in ("x-forwarded-for", "x-real-ip", "forwarded", "cf-connecting-ip", "cf-ray"))
+    import accounts
+    # Without a token, only an app on the server's own computer, and only before anyone has an account (first set-up).
+    # Once there's an account, every computer signs in, the server's own included: it's just another device.
+    if host in ("127.0.0.1", "::1", "localhost") and not proxied and not accounts.signin_required():
         return None, ""
-    return None, "Pair this device with Notch first (Notch Desktop > Pair your phone, or the server's /devices page)."
+    return None, "Sign in to your Notch account on this device first."
 
 
 def _device_online() -> bool:

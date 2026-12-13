@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld('notch', {
   history: call('history'),
   pairCode: call('pair:code'),
   redeem: call('pair:redeem'),
+  signIn: call('account:signin'),
+  signOut: call('account:signout'),
   devices: call('devices'),
   revoke: call('devices:revoke'),
   reconnect: call('reconnect'),
