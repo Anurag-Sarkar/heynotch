@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'">
+  <meta name="referrer" content="same-origin">
+  <title>Notch admin</title>
+  <link rel="stylesheet" href="/admin/styles.css">
+  <link rel="stylesheet" href="/admin/admin.css">
+</head>
+<body class="web admin">
+  <header class="bar">
+    <div class="bar-left">
+      <button class="icon small sidetoggle" id="sideToggle" title="Hide the sidebar" aria-label="Hide the sidebar"><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M9.5 5v14"/></svg></button>
+      <span class="mark sm" aria-hidden="true"><i></i><i></i></span>
+      <span class="title">Notch admin</span>
+      <span class="dot" id="dot" title=""></span>
+      <span class="state" id="stateText"></span>
+    </div>
+    <div class="bar-right">
+      <button class="icon small" id="themeBtn" title="Appearance: System" aria-label="Appearance"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5"/><path d="M12 4.5a7.5 7.5 0 0 1 0 15z"/></svg></button>
+    </div>
+  </header>
+
+  <div class="shell">
+    <nav class="side" id="side" aria-label="Sections">
+      <div class="shead"><span>Notch</span></div>
+      <button data-view="overview"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg><span>Overview</span></button>
+      <button data-view="conversation"><svg viewBox="0 0 24 24"><path d="M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1-1.5 1.5H10l-4.5 3.5v-3.5H5A1.5 1.5 0 0 1 3.5 15V7A1.5 1.5 0 0 1 5 5.5z"/></svg><span>Conversation</span></button>
+      <button data-view="memory"><svg viewBox="0 0 24 24"><path d="M5 4.5h11a2 2 0 0 1 2 2v13H7a2 2 0 0 1-2-2z"/><path d="M5 17.5a2 2 0 0 1 2-2h11"/><path d="M9 8.5h5"/></svg><span>Memory</span></button>
+      <button data-view="activity"><svg viewBox="0 0 24 24"><path d="M3.5 12h4l2.5-6 4 12 2.5-6h4"/></svg><span>Activity</span></button>
+
+      <div class="shead"><span>Machine</span></div>
+      <button data-view="settings"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg><span>Settings</span></button>
+      <button data-view="voice"><svg viewBox="0 0 24 24"><path d="M4.5 9.5h3l4.5-4v13l-4.5-4h-3z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg><span>Voice</span></button>
+      <button data-view="apps"><svg viewBox="0 0 24 24"><path d="M9 3.5v4M15 3.5v4"/><path d="M6.5 7.5h11v3a5.5 5.5 0 0 1-11 0z"/><path d="M12 16v4.5"/></svg><span>Apps</span></button>
+
+      <div class="shead"><span>Listening</span></div>
+      <button data-view="wake"><svg viewBox="0 0 24 24"><path d="M12 4v16M8 8v8M16 8v8M4 10.5v3M20 10.5v3"/></svg><span>Wake word</span></button>
+      <button data-view="voiceid"><svg viewBox="0 0 24 24"><circle cx="10" cy="8" r="3.5"/><path d="M3.5 19.5a6.5 6.5 0 0 1 13 0"/><path d="M18 8.5a3 3 0 0 1 0 5M20.5 6.5a6 6 0 0 1 0 9"/></svg><span>Voice ID</span></button>
+      <button data-view="recordings"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg><span>Recordings</span></button>
+      <button data-view="lab"><svg viewBox="0 0 24 24"><path d="M9.5 3.5h5M10.5 3.5V9L5 18.5a1.5 1.5 0 0 0 1.3 2h11.4a1.5 1.5 0 0 0 1.3-2L13.5 9V3.5"/><path d="M7.5 14.5h9"/></svg><span>Audio lab</span></button>
+
+      <div class="shead"><span>Customers</span></div>
+      <button data-view="robots"><svg viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="11" rx="3"/><path d="M9.5 11v3M14.5 11v3M12 7V4.5"/></svg><span>Robots</span></button>
+      <button data-view="accounts"><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="12" height="9" rx="1.5"/><path d="M2.5 17.5h14"/><rect x="17" y="9" width="4.5" height="10" rx="1.5"/></svg><span>Accounts &amp; devices</span></button>
+
+      <div class="sgrow"></div>
+      <button id="lockBtn"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg><span>Lock</span></button>
+    </nav>
+
+    <main class="view" id="main"><div class="scontent" id="scroll"></div></main>
+  </div>
+
+  <div class="modal" id="modal" hidden><div class="modal-card" id="modalCard"></div></div>
+  <div class="toast" id="toast"></div>
+  <script src="/admin/admin.js"></script>
+</body>
+</html>

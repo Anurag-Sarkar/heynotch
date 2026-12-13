@@ -55,6 +55,7 @@ import web_admin
 import desktop_bridge
 import accounts
 import website
+import admin_page
 import brief
 import alerts
 import watches
@@ -73,6 +74,7 @@ app.include_router(wakelog.router)
 app.include_router(voiceid.router)    # Voice ID tab: enrol your voice     # wake-word test page
 app.include_router(accounts.router)        # accounts, robots that sign in with their own key, /robots
 app.include_router(desktop_bridge.router)   # phone app + Notch Desktop: /client, pairing, /devices
+app.include_router(admin_page.router)       # the admin website (looks like Notch Desktop): /admin
 
 
 @app.on_event("shutdown")
