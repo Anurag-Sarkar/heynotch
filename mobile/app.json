@@ -1,0 +1,83 @@
+{
+  "expo": {
+    "name": "Notch",
+    "slug": "notch",
+    "scheme": "notch",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "backgroundColor": "#FAF9F7",
+    "platforms": [
+      "ios",
+      "web"
+    ],
+    "ios": {
+      "bundleIdentifier": "ai.kokoon.notch",
+      "supportsTablet": false,
+      "config": {
+        "usesNonExemptEncryption": false
+      },
+      "infoPlist": {
+        "NSCameraUsageDescription": "Scan the pairing code shown by Notch.",
+        "NSMicrophoneUsageDescription": "Talk to Notch.",
+        "NSLocalNetworkUsageDescription": "Reach Notch on your Wi-Fi.",
+        "NSAppTransportSecurity": {
+          "NSAllowsLocalNetworking": true
+        }
+      }
+    },
+    "web": {
+      "favicon": "./assets/favicon.png",
+      "name": "Notch",
+      "backgroundColor": "#FAF9F7"
+    },
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Scan the pairing code shown by Notch.",
+          "microphonePermission": "Talk to Notch.",
+          "recordAudioAndroid": false
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Talk to Notch.",
+          "enableBackgroundPlayback": false,
+          "enableBackgroundRecording": false
+        }
+      ],
+      [
+        "expo-secure-store",
+        {
+          "faceIDPermission": false
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 96,
+          "resizeMode": "contain",
+          "backgroundColor": "#FAF9F7",
+          "dark": {
+            "image": "./assets/splash-icon-dark.png",
+            "backgroundColor": "#141413"
+          }
+        }
+      ],
+      "expo-asset"
+    ],
+    "experiments": {
+      "baseUrl": "/app"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "4081912c-d48b-44ba-ba0d-a6f298b19287"
+      }
+    },
+    "owner": "anurag2560"
+  }
+}

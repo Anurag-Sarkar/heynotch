@@ -1,0 +1,26 @@
+# ---- private: comes from the private zip, never from git (see README "Not in git") ----
+.env
+data/
+firmware/**/secrets.h
+integrations/whatsapp/whatsapp-bridge/store/
+
+# ---- made on each computer / rebuilt by scripts ----
+.venv/
+__pycache__/
+*.pyc
+archive/
+desktop/node_modules/
+desktop/dist/
+desktop/assets/bin/
+mobile/node_modules/
+mobile/dist/
+mobile/.expo/
+firmware/**/build/
+integrations/whatsapp/whatsapp-bridge/whatsapp-bridge
+integrations/whatsapp/whatsapp-bridge/whatsapp-bridge.exe
+integrations/whatsapp/whatsapp-bridge/*.orig
+*.log
+
+# ---- noise ----
+.DS_Store
+*.swp

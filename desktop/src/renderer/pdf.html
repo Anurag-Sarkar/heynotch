@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>PDF pages</title>
+<!-- Hidden helper page: turns PDF pages into PNG images with pdf.js (used by convert_file, Mac and Windows). -->
+<script type="module">
+  import * as pdfjs from '../../node_modules/pdfjs-dist/build/pdf.mjs';
+
+  pdfjs.GlobalWorkerOptions.workerSrc = new URL('../../node_modules/pdfjs-dist/build/pdf.worker.mjs', location.href).href;
+
+  window.renderPdf = async (b64, maxPages, scale) => {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const doc = await pdfjs.getDocument({ data: bytes, isEvalSupported: false }).promise;
+    const images = [];
+    for (let i = 1; i <= Math.min(doc.numPages, maxPages); i++) {
+      const page = await doc.getPage(i);
+      const viewport = page.getViewport({ scale });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.ceil(viewport.width);
+      canvas.height = Math.ceil(viewport.height);
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvas, canvasContext: ctx, viewport }).promise;
+      images.push(canvas.toDataURL('image/png').split(',')[1]);
+      page.cleanup();
+    }
+    const pages = doc.numPages;
+    await doc.destroy();
+    return { pages, images };
+  };
+  window.pdfReady = true;
+</script>

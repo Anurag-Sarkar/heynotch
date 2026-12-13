@@ -1,0 +1,85 @@
+{
+  "name": "notch-desktop",
+  "productName": "Notch Desktop",
+  "version": "0.2.0",
+  "description": "Gives Notch hands on your computer: open apps, handle files, convert, paste text, run Claude Code jobs.",
+  "main": "src/main.js",
+  "author": "Kokoon Labs",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "icons": "node scripts/make-icons.js",
+    "selftest": "NOTCH_SELFTEST=1 electron .",
+    "dist:mac": "CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac dmg --arm64",
+    "dist:win": "bash scripts/build-win.sh",
+    "build:native": "bash scripts/build-native.sh"
+  },
+  "build": {
+    "appId": "ai.kokoon.notch.desktop",
+    "productName": "Notch Desktop",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**",
+      "assets/**",
+      "package.json",
+      "!**/node_modules/@napi-rs/**",
+      "!**/node_modules/pdfjs-dist/{legacy,web,image_decoders,types}/**",
+      "!**/node_modules/pdfjs-dist/build/*.{map,min.mjs}",
+      "!**/node_modules/pdfjs-dist/build/pdf.sandbox.mjs",
+      "!**/*.map"
+    ],
+    "asarUnpack": [
+      "assets/bin/**",
+      "node_modules/@img/**",
+      "node_modules/sharp/**"
+    ],
+    "mac": {
+      "category": "public.app-category.productivity",
+      "icon": "assets/icon.png",
+      "target": [
+        "dmg"
+      ],
+      "extendInfo": {
+        "NSAppleEventsUsageDescription": "Notch Desktop asks apps like Finder and your browser for the selected files or the open page when you ask it to.",
+        "NSDesktopFolderUsageDescription": "Notch Desktop finds, moves and converts files on your Desktop when you ask it to.",
+        "NSDocumentsFolderUsageDescription": "Notch Desktop finds, moves and converts files in Documents when you ask it to.",
+        "NSDownloadsFolderUsageDescription": "Notch Desktop finds, moves and converts files in Downloads when you ask it to.",
+        "NSMicrophoneUsageDescription": "Talk to Notch from this computer, and record meetings for notes when you ask."
+      },
+      "files": [
+        "!assets/bin/*.exe"
+      ]
+    },
+    "win": {
+      "icon": "assets/icon.png",
+      "target": [
+        "nsis"
+      ],
+      "files": [
+        "!assets/bin/notch-*",
+        "!assets/bin/whatsapp-bridge"
+      ]
+    }
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "heic-convert": "^2.1.0",
+    "jszip": "^3.10.2",
+    "mammoth": "^1.13.1",
+    "pdfjs-dist": "^5.4.296",
+    "qrcode": "^1.5.4",
+    "sharp": "^0.34.5",
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "electron": "^39.2.7",
+    "electron-builder": "^26.0.12"
+  },
+  "allowScripts": {
+    "electron@39.2.7": true,
+    "sharp@0.34.5": true
+  }
+}

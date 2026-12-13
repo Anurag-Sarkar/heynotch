@@ -1,0 +1,1574 @@
+/* global notch */
+// Notch Desktop window: Home (what's going on, what needs you, what Notch keeps track of), Chats (conversations
+// grouped by the server: 30 minutes of quiet = a new one, with titles), Files (what Notch made), Automations
+// (routines and watched folders) and Settings. Quick questions happen in the notch pill, not here.
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+let S = null;                      // full state from the app
+let historyLoaded = false;
+const steps = new Map();           // activity id -> step element
+
+const ICON = {
+  ok: '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+  error: '<svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg>',
+  running: '<svg viewBox="0 0 24 24"><path d="M12 4a8 8 0 1 0 8 8"/></svg>',
+  waiting: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.5 2"/></svg>',
+  declined: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M7 17L17 7"/></svg>',
+  brain: '<svg viewBox="0 0 24 24"><path d="M12 3l2.2 5.3L20 9l-4.4 3.8L17 19l-5-3-5 3 1.4-6.2L4 9l5.8-.7z"/></svg>',
+  x: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  back: '<svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>',
+  edit: '<svg viewBox="0 0 24 24"><path d="M5 19h4L19.5 8.5a2.1 2.1 0 0 0-3-3L6 16z"/></svg>',
+  pin: '<svg viewBox="0 0 24 24"><path d="M9 4h6l-1 6 3.5 3.5h-11L10 10zM12 13.5V20"/></svg>',
+};
+const QI = {                       // the quick actions on Home
+  snip: '<svg viewBox="0 0 24 24"><path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16"/><path d="M9.5 12h5M12 9.5v5"/></svg>',
+  meet: '<svg viewBox="0 0 24 24"><rect x="3.5" y="6.5" width="12" height="11" rx="2.5"/><path d="M15.5 10.5l5-3v9l-5-3"/></svg>',
+  moon: '<svg viewBox="0 0 24 24"><path d="M19 14.5A7.5 7.5 0 0 1 9.5 5a7.5 7.5 0 1 0 9.5 9.5z"/></svg>',
+  mic: '<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>',
+  micOff: '<svg viewBox="0 0 24 24"><path d="M15 10V6a3 3 0 0 0-5.8-1.1M9 9v2a3 3 0 0 0 4.9 2.3M18.5 11a6.5 6.5 0 0 1-1 3.4M5.5 11a6.5 6.5 0 0 0 10.4 5.2M12 17.5V21M4 4l16 16"/></svg>',
+};
+const SUGGESTIONS = ["What's on my plate today?", 'Open Fusion', 'Tidy up my Downloads', "What's on my screen?"];
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const human = (name) => String(name).replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
+const clock = (ts) => new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).replace(/\s?[AP]M$/i, '');
+const get = (obj, key) => key.split('.').reduce((o, k) => (o == null ? o : o[k]), obj);
+function toast(text) {
+  const t = $('#toast');
+  t.textContent = text;
+  t.classList.add('on');
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => t.classList.remove('on'), 1800);
+}
+const connected = () => S && S.status.state === 'connected';
+
+// ---------------- theme & status ----------------
+
+function applyTheme() {
+  const t = S.settings.theme || 'system';
+  if (t === 'system') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
+}
+
+function renderStatus() {
+  const st = S.status;
+  const paused = S.settings.paused;
+  let dot = 'bad';
+  let text = st.error || 'Offline';
+  if (paused) { dot = 'warn'; text = 'Paused'; } else if (st.state === 'connected') { dot = 'ok'; text = st.deviceOnline ? '' : 'Robot offline'; } else if (st.state === 'connecting') { dot = 'warn'; text = 'Connecting…'; } else if (st.state === 'refused') { text = 'Not paired'; }
+  $('#dot').className = `dot ${dot}`;
+  $('#dot').title = st.error || '';
+  $('#stateText').textContent = text;
+  document.body.classList.toggle('off', st.state !== 'connected');
+  $('#foot').textContent = st.state === 'connected' ? '' : (st.error || 'Not connected to Notch');
+  updateSend();
+  if (st.state === 'connected' && !historyLoaded) { historyLoaded = true; loadConversations(); loadPins(); renderHome(); }
+  const isOn = st.state === 'connected';
+  if (renderStatus.was !== undefined && renderStatus.was !== isOn) {
+    if (isOn) { loadConversations(); loadPins(); }
+    if (view === 'home') renderHome();
+    renderChatList();
+  }
+  renderStatus.was = isOn;
+}
+
+// ---------------- the conversation ----------------
+
+function greeting() {
+  const h = new Date().getHours();
+  const part = h < 5 ? 'Up late' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
+  return `${part}${S.status.user ? `, ${S.status.user}` : ''}`;
+}
+
+function showEmpty() {
+  const th = $('#thread');
+  if ($('.msg, .step', th) || $('.empty', th)) return;
+  th.innerHTML = `<div class="empty"><span class="mark lg"><i></i><i></i></span>
+    <h1 class="greet">${esc(greeting())}</h1>
+    <p>Ask anything, or tell me what to do on your computer.</p>
+    <div class="chips">${SUGGESTIONS.map((s) => `<button class="chip">${esc(s)}</button>`).join('')}</div></div>`;
+  $$('.chip', th).forEach((b) => { b.onclick = () => send(b.textContent); });
+}
+
+function place(el) {
+  const sc = $('#scroll');
+  const near = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 120;
+  const empty = $('.empty', $('#thread'));
+  if (empty) empty.remove();
+  const thinking = $('.thinking', $('#thread'));
+  if (thinking && el !== thinking) $('#thread').insertBefore(el, thinking); else $('#thread').appendChild(el);
+  if (near) sc.scrollTop = sc.scrollHeight;
+}
+
+function addYou(text, via, src) {
+  const el = document.createElement('div');
+  el.className = 'msg you';
+  el.innerHTML = (via ? `<span class="via">${src ? SRC_ICON[src] || '' : ''}${esc(via)}</span>` : '') + esc(text);
+  place(el);
+}
+
+function addNotch(text, { err = false, tag = '', t = 0 } = {}) {
+  const el = document.createElement('div');
+  el.className = `msg notch${err ? ' err' : ''}`;
+  el.innerHTML = (tag ? `<span class="tag">${esc(tag)}</span><br>` : '') + esc(text);
+  if (t && chats.conv) {                          // a reply worth keeping: pin it (it shows at the top of Chats)
+    el.dataset.t = t;
+    const b = document.createElement('button');
+    b.className = 'icon small mpin';
+    b.title = 'Pin this reply';
+    b.innerHTML = ICON.pin;
+    b.onclick = () => togglePin(chats.conv.id, t, text);
+    el.appendChild(b);
+  }
+  place(el);
+}
+
+function setThinking(on) {
+  const th = $('#thread');
+  const cur = $('.thinking', th);
+  if (on && !cur) {
+    const el = document.createElement('div');
+    el.className = 'thinking';
+    el.innerHTML = '<i></i><i></i><i></i>';
+    th.appendChild(el);
+    $('#scroll').scrollTop = $('#scroll').scrollHeight;
+  } else if (!on && cur) cur.remove();
+}
+
+function upsertStep(id, status, title, detail) {
+  let el = steps.get(id);
+  if (!el) {
+    el = document.createElement('div');
+    el.onclick = () => { if (el.classList.contains('has-d')) el.classList.toggle('open'); };
+    steps.set(id, el);
+    place(el);
+  }
+  const open = el.classList.contains('open');
+  el.className = `step ${status}${detail ? ' has-d' : ''}${open ? ' open' : ''}`;
+  el.innerHTML = `<span class="g">${ICON[status] || ICON.running}</span><div class="t">${esc(title)}${detail ? `<div class="d">${esc(detail)}</div>` : ''}</div>`;
+}
+
+const cleanSaid = (t) => String(t).replace(/^\(on its own\)\s*/, '').replace(/^\[\w+\]\s*/, '').replace(/\[[a-z][a-z ]{0,40}\]\s*/g, '').replace(/\s{2,}\((thinking|tools)[^)]*\)\s*$/, '').trim();
+const cleanHeard = (t) => String(t).replace(/\s{2,}\(\d[^)]*\)\s*$/, '').trim();
+function readableTool(text) {
+  const name = String(text).trim().split(/\s+/)[0] || '';
+  const [app, ...rest] = name.split('__');
+  return rest.length ? `${human(app)} · ${rest.join(' ').replace(/_/g, ' ')}` : human(name);
+}
+
+// Everything that happens, from main: steps on this computer, what Notch hears / says / does elsewhere
+function onActivity(e) {
+  if (!liveChat()) return;                       // looking at an older conversation: it doesn't change
+  if (e.source === 'tool') {
+    const title = e.status === 'waiting' ? `${e.summary} — waiting for you` : e.summary || human(e.tool);
+    upsertStep(`t${e.id}`, e.status, title, e.status === 'running' || e.status === 'waiting' ? '' : e.result);
+    return;
+  }
+  if (e.source !== 'notch') return;
+  if (e.kind === 'heard') {
+    const m = /^\(typed on ([^)]+)\)\s*([\s\S]*)$/.exec(e.summary);
+    if (m) addYou(m[2], m[1]); else addYou(cleanHeard(e.summary), 'Said to Notch');
+  } else if (e.kind === 'notch') {
+    const own = /^\(on its own\)/.test(e.summary);
+    addNotch(cleanSaid(e.summary), { tag: own ? 'Notch, on its own' : '' });
+  } else if (e.kind === 'tool') {
+    upsertStep(`n${e.id}`, 'ok', readableTool(e.summary), '');
+  } else if (e.kind === 'claude') {
+    upsertStep(`n${e.id}`, /FAILED/.test(e.summary) ? 'error' : 'ok', e.summary.replace(/^job #/, 'Second brain · job #'), '');
+  } else if (e.kind === 'error') {
+    upsertStep(`n${e.id}`, 'error', e.summary.slice(0, 160), e.summary.length > 160 ? e.summary : '');
+  }
+}
+
+// ---------------- composer ----------------
+
+const input = $('#input');
+function updateSend() { $('#send').disabled = !input.value.trim() || !connected(); }
+function autosize() { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 200)}px`; }
+input.addEventListener('input', () => { autosize(); updateSend(); });
+input.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#composer').requestSubmit(); }
+});
+$('#composer').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const text = input.value.trim();
+  if (!text || !connected()) return;
+  input.value = '';
+  autosize();
+  updateSend();
+  send(text);
+});
+
+async function send(text) {
+  if (!connected()) { toast('Not connected to Notch'); return; }
+  addYou(text);
+  setThinking(true);
+  const ans = await notch.ask(text);
+  setThinking(false);
+  addNotch(ans.error || ans.text || '(no answer)', { err: !!ans.error });
+}
+
+// ---------------- talking (microphone) ----------------
+
+let rec = null;
+$('#mic').addEventListener('click', () => (rec ? stopRec() : startRec()));
+
+async function startRec() {
+  if (!connected()) { toast('Not connected to Notch'); return; }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+    const ctx = new AudioContext({ sampleRate: 16000 });
+    const src = ctx.createMediaStreamSource(stream);
+    const proc = ctx.createScriptProcessor(4096, 1, 1);
+    const chunks = [];
+    proc.onaudioprocess = (ev) => chunks.push(new Float32Array(ev.inputBuffer.getChannelData(0)));
+    src.connect(proc);
+    proc.connect(ctx.destination);
+    rec = { stream, ctx, proc, chunks, at: Date.now(), timer: setTimeout(() => stopRec(), 30000) };
+    $('#mic').classList.add('rec');
+    $('#foot').textContent = 'Listening… click the mic again to send';
+  } catch (e) {
+    toast('Microphone not available');
+    rec = null;
+  }
+}
+
+function wav(float32, rate) {
+  const buf = new ArrayBuffer(44 + float32.length * 2);
+  const v = new DataView(buf);
+  const w = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  w(0, 'RIFF'); v.setUint32(4, 36 + float32.length * 2, true); w(8, 'WAVE'); w(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true);
+  v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data');
+  v.setUint32(40, float32.length * 2, true);
+  for (let i = 0; i < float32.length; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, float32[i])) * 0x7fff, true);
+  let bin = '';
+  const bytes = new Uint8Array(buf);
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+async function stopRec() {
+  const r = rec;
+  if (!r) return;
+  rec = null;
+  clearTimeout(r.timer);
+  r.proc.disconnect();
+  r.stream.getTracks().forEach((t) => t.stop());
+  const rate = r.ctx.sampleRate;
+  await r.ctx.close();
+  $('#mic').classList.remove('rec');
+  $('#foot').textContent = '';
+  const total = r.chunks.reduce((n, c) => n + c.length, 0);
+  if (total < rate * 0.5) { toast('Too short'); return; }
+  const all = new Float32Array(total);
+  let o = 0;
+  for (const c of r.chunks) { all.set(c, o); o += c.length; }
+  setThinking(true);
+  const ans = await notch.askAudio(wav(all, rate));
+  setThinking(false);
+  addNotch(ans.error || ans.text || '(no answer)', { err: !!ans.error });
+}
+
+// ---------------- approvals ----------------
+
+function renderApprovals(list) {
+  $('#approvals').innerHTML = list.map((a) => `
+    <div class="approval" data-id="${a.id}">
+      <div class="what"><small>Notch wants to</small><b>${esc(a.summary)}</b></div>
+      <button class="btn quiet" data-no>Not now</button>
+      <button class="btn primary" data-yes>Allow</button>
+      <div class="bar-t" data-expires="${a.expires}"></div>
+    </div>`).join('');
+  $$('.approval').forEach((el) => {
+    $('[data-yes]', el).onclick = () => notch.answer(el.dataset.id, true);
+    $('[data-no]', el).onclick = () => notch.answer(el.dataset.id, false);
+  });
+  tickBars();
+}
+function tickBars() {
+  $$('.approval .bar-t').forEach((b) => { b.style.width = `${Math.max(0, (Number(b.dataset.expires) - Date.now()) / 600)}%`; });
+}
+setInterval(tickBars, 1000);
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !$('#modal').hidden) closeModal();
+});
+
+// ---------------- the robot's volume ----------------
+
+function drawVolume() {
+  const box = $('#volCtl');
+  if (!box) return;
+  const v = S.volume;
+  if (!v || !connected()) { box.innerHTML = '<span class="sub">Not connected</span>'; return; }
+  box.innerHTML = `<button class="icon small" data-vstep="-1" title="Quieter" aria-label="Quieter"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+    <div class="vbar">${Array.from({ length: v.levels }, (_, i) => `<i class="${i < v.level ? 'on' : ''}" data-vlevel="${i + 1}" title="${i + 1} of ${v.levels}"></i>`).join('')}</div>
+    <button class="icon small" data-vstep="1" title="Louder" aria-label="Louder"><svg viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg></button>
+    <b class="vnum">${v.level}</b>`;
+  box.querySelectorAll('[data-vstep]').forEach((b) => { b.onclick = () => notch.setVolume({ step: Number(b.dataset.vstep) }); });
+  box.querySelectorAll('[data-vlevel]').forEach((b) => { b.onclick = () => notch.setVolume({ level: Number(b.dataset.vlevel) }); });
+}
+
+// ---------------- pairing ----------------
+
+let pairPoll = null;
+async function openPairing() {
+  showModal('<p class="hint">Making a code…</p>');
+  const r = await notch.pairCode();
+  if (r.error) { showModal(`<h2>Couldn't make a code</h2><p>${esc(r.error)}</p><div class="actions"><button class="btn" data-x>Close</button></div>`); return; }
+  const before = new Set(((await notch.devices()).devices || []).map((d) => d.id));
+  showModal(`<h2>Pair your phone</h2>
+    <p>Open Notch on your iPhone and tap <b>Scan code</b>.</p>
+    <img class="qr" src="${r.qr}" alt="Pairing code">
+    <div class="code">${esc(r.code)}</div>
+    <div class="hint">Or enter this code with ${esc(r.urls[0] || 'the server address')}. Works for 10 minutes.</div>
+    <div class="actions"><button class="btn" data-x>Done</button></div>`);
+  clearInterval(pairPoll);
+  pairPoll = setInterval(async () => {
+    if ($('#modal').hidden) { clearInterval(pairPoll); return; }
+    const now = (await notch.devices()).devices || [];
+    const added = now.find((d) => !before.has(d.id));
+    if (added) {
+      clearInterval(pairPoll);
+      showModal(`<span class="mark lg"><i></i><i></i></span><h2 style="margin-top:16px">Paired</h2><p>${esc(added.name)} can talk to Notch now.</p><div class="actions"><button class="btn primary" data-x>Done</button></div>`);
+      if (view === 'settings') renderSettings();
+    }
+  }, 2500);
+}
+function showModal(html) {
+  $('#modalCard').innerHTML = html;
+  $('#modal').hidden = false;
+  $$('[data-x]', $('#modalCard')).forEach((b) => { b.onclick = closeModal; });
+}
+function closeModal() { $('#modal').hidden = true; clearInterval(pairPoll); }
+$('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') closeModal(); });
+
+// ---------------- settings ----------------
+
+const SECTIONS = [
+  ['general', 'General'], ['alerts', 'Alerts & quiet hours'], ['whatsapp', 'WhatsApp'], ['pairing', 'Phone & pairing'], ['abilities', 'What Notch can do'], ['brain', 'Second brain'],
+  ['snippets', 'Snippets & clipboard'], ['localapps', 'Local apps'],
+  ['files', 'Files & images'], ['permissions', 'Permissions'], ['about', 'About'],
+];
+let section = 'general';
+let waState = null;                // WhatsApp on this computer (tools/whatsapp.js), for its Settings page
+
+const row = (title, sub, control = '', cls = '') => `<div class="row ${cls}"><div class="grow"><div>${title}</div>${sub ? `<div class="sub">${sub}</div>` : ''}</div>${control}</div>`;
+const sw = (key) => `<label class="switch"><input type="checkbox" data-key="${key}"><span></span></label>`;
+const txt = (key, ph = '', type = 'text', cls = '') => `<input type="${type}" data-key="${key}" placeholder="${esc(ph)}" class="${cls}">`;
+const sel = (key, opts) => `<select data-key="${key}">${opts.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('')}</select>`;
+const seg = (key, opts) => `<div class="seg" data-seg="${key}">${opts.map(([v, l]) => `<button data-v="${esc(v)}">${esc(l)}</button>`).join('')}</div>`;
+const group = (title, rows) => `${title ? `<div class="group-title">${title}</div>` : ''}<div class="group">${rows.join('')}</div>`;
+const found = (p, missing) => (p ? `<span class="sub ok">Found</span>` : `<span class="sub">${esc(missing)}</span>`);
+
+function robotRows() {
+  const st = S.status;
+  const r = st.robot || {};
+  const online = connected() && st.deviceOnline;
+  const up = r.uptime ? (r.uptime > 86400 ? `${Math.floor(r.uptime / 86400)} d` : r.uptime > 3600 ? `${Math.floor(r.uptime / 3600)} h` : `${Math.max(1, Math.floor(r.uptime / 60))} min`) : '';
+  return [
+    row('Volume', 'The robot\'s voice, chime and alarm. Also on the website, the phone, and by voice ("louder").', '<div id="volCtl" class="volctl"></div>'),
+    row('Microphone', r.muted ? 'Off: the robot isn\'t listening at all, not even for “Hey Notch”. Its button turns it back on.' : 'On: listening for “Hey Notch”.',
+      `<label class="switch"><input type="checkbox" id="sMic" ${r.muted ? '' : 'checked'} ${connected() ? '' : 'disabled'}><span></span></label>`),
+    row('Status', online ? [r.rssi != null ? `Wi-Fi ${wifiWord(r.rssi)} (${r.rssi} dBm)` : '', r.fw ? `firmware ${esc(r.fw)}` : 'firmware too old to say', up ? `on for ${up}` : '', r.ip ? esc(r.ip) : ''].filter(Boolean).join(' · ') : 'Offline',
+      `<button class="btn" id="sRestart" ${online ? '' : 'disabled'}>Restart</button>`),
+  ];
+}
+
+const RENDER = {
+  general: () => `<h1>General</h1><p class="lead">How Notch looks and starts.</p>${group('', [
+    row('Appearance', '', seg('theme', [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']])),
+    row('Start when I log in', 'Opens quietly in the menu bar.', sw('openAtLogin')),
+    row('Notch says typed answers out loud', 'On the robot, when it\'s online.', sw('speakTyped')),
+    row('Pause', 'Notch can\'t use this computer while paused.', sw('paused')),
+  ])}${group('Robot', robotRows())}${group('Notch on screen', [
+    row('Show Notch at the top of the screen', 'Captions for computer jobs, drop zones, approvals and results, in the notch.', sw('pill.enabled')),
+    row('Eyes beside the notch', 'When nothing is going on. Click them to type or talk.', sw('pill.idleEyes')),
+    row('Captions', 'When to show what you said and what Notch replied.', sel('pill.captions', [['computer', 'Computer tasks only'], ['always', 'Always'], ['never', 'Never']])),
+    row('Quiet during Zoom calls', 'No captions while Zoom is in a meeting or sharing your screen.', sw('pill.quietInMeetings')),
+    row('Shortcut', `Opens Notch to type or talk${S.pillShortcut ? ` (now ${esc(S.pillShortcut)})` : ' (not set: that key is taken)'}. Empty = ${S.platform === 'darwin' ? 'Alt+Z (Option+Z)' : 'Control+Alt+Space'}.`,
+      txt('pill.shortcut', S.platform === 'darwin' ? 'Alt+Z' : 'Control+Alt+Space')),
+    row('Snip and ask', `Drag a box around anything on screen, then ask about it${S.snipShortcut ? ` (now ${esc(S.snipShortcut)})` : ' (not set: that key is taken)'}. Empty = ${S.platform === 'darwin' ? 'Alt+Shift+Z (Option+Shift+Z)' : 'Control+Alt+Shift+Space'}.`,
+      txt('pill.snipShortcut', S.platform === 'darwin' ? 'Alt+Shift+Z' : 'Control+Alt+Shift+Space')),
+  ])}`,
+  whatsapp: () => {
+    const w = waState || {};
+    const state = !w.available ? 'Not available in this copy of Notch Desktop.'
+      : !w.enabled ? 'Off on this computer.'
+        : w.connected ? `Linked${w.name ? ` as ${esc(w.name)}` : ''}${w.jid ? ` (+${esc(String(w.jid).split('@')[0])})` : ''}. Notch can read and send messages; sends always ask you first.`
+          : w.qr ? 'Waiting for you to scan the code below.' : w.qrExpired ? 'The code expired.' : w.linked ? (w.error ? esc(w.error) : 'Linked, connecting…')
+            : w.running ? 'Not linked.' : (w.error ? esc(w.error) : 'Starting…');
+    return `<h1>WhatsApp</h1><p class="lead">Your WhatsApp runs here, on this computer, as a linked device (like WhatsApp Web). Messages show up as alerts on your phone and computers, Notch can find people and read chats, and anything it sends asks you first. Keep Notch Desktop running (it lives in the menu bar). Use one computer for WhatsApp.</p>
+    ${group('', [
+      row('Use WhatsApp on this computer', state, `<label class="switch"><input type="checkbox" id="waOn" ${w.enabled ? 'checked' : ''} ${w.available === false ? 'disabled' : ''}><span></span></label>`),
+      ...(w.enabled && w.qr ? [`<div class="row stack wa-qr"><div>Link your phone<div class="sub">On your phone: WhatsApp › Settings › Linked devices › Link a device, then scan this.</div></div>${w.qrImage ? `<img class="qr" src="${w.qrImage}" alt="WhatsApp link code">` : ''}</div>`] : []),
+      ...(w.enabled && w.running && !w.linked && !w.qr ? [row('Link your phone', 'Shows a code to scan in WhatsApp › Linked devices.', '<button class="btn primary" id="waLink">Show a code</button>')] : []),
+      ...(w.enabled && w.linked ? [row('Unlink', 'Removes this computer from your WhatsApp linked devices.', '<button class="btn danger" id="waOut">Unlink</button>')] : []),
+      ...(w.enabled && !w.linked ? [row('Already linked on the old Notch server?', 'Bring that link over instead of scanning again: choose the old bridge folder (…/whatsapp-bridge/store). Stop the old one first.', '<button class="btn" id="waImport">Choose folder…</button>')] : []),
+    ])}`;
+  },
+  alerts: () => {
+    const q = S.status.quiet || { until: 0, prefs: {} };
+    const p = q.prefs || {};
+    const on = quietOn();
+    const pref = (k, title, sub) => row(title, sub, `<label class="switch"><input type="checkbox" data-pref="${k}" ${p[k] !== 'off' ? 'checked' : ''}><span></span></label>`);
+    return `<h1>Alerts &amp; quiet hours</h1><p class="lead">What shows up on Home and your phone, and when the robot keeps quiet.</p>
+    ${group('Quiet hours', [row(on ? `Quiet until ${esc(when(q.until * 1000))}` : 'Off', 'The robot says nothing on its own. Timers, reminders and printer problems still get through; everything else waits in Alerts.',
+      on ? '<button class="btn" data-quiet="0">Turn off</button>' : '<button class="btn" data-quiet="1h">For an hour</button><button class="btn" data-quiet="am">Until morning</button>')])}
+    ${group('Show alerts for', [
+      pref('approval', 'Approvals', 'When Notch needs your OK on a computer.'),
+      pref('job', 'Finished jobs', 'Claude Code / Codex jobs, meeting notes.'),
+      pref('reminder', 'Reminders', 'When a reminder or timer goes off.'),
+      pref('whatsapp', 'WhatsApp', 'Direct messages and the chats Notch watches.'),
+      pref('failed', 'Things that failed', 'A tool that didn\'t work, so you can try again.'),
+      row('Print farm', '', `<div class="seg" data-pseg>${[['all', 'Everything'], ['errors', 'Problems only'], ['off', 'Nothing']].map(([v, l]) => `<button data-v="${v}" class="${(p.printer || 'all') === v ? 'on' : ''}">${l}</button>`).join('')}</div>`),
+    ])}`;
+  },
+  pairing: () => `<h1>Phone &amp; pairing</h1><p class="lead">Pair the Notch app on your iPhone, or connect this computer to Notch on your website.</p>
+    ${group('', [row('Pair your phone', 'Shows a code to scan with the Notch app.', '<button class="btn primary" id="sPair">Pair</button>')])}
+    <div class="group-title">Paired devices</div><div class="group" id="sDevices"><div class="row"><div class="grow sub">Loading…</div></div></div>
+    ${group('Connect to a Notch server', [
+    row('Server address', 'This laptop while testing, your website later.', txt('serverUrl', 'http://localhost:8765')),
+    `<div class="row stack"><div>Pair with a code<div class="sub">Get a code from the server's Devices page (…/devices), then connect.</div></div>
+      <div style="display:flex;gap:8px"><input type="text" id="rAddr" class="wide" placeholder="https://notch.example.com"><input type="text" id="rCode" placeholder="CODE" style="width:110px;text-transform:uppercase"><button class="btn" id="rGo">Connect</button></div></div>`,
+    row('This computer\'s name', '', txt('label')),
+    row('Tool prefix', `Notch sees tools as <code>${esc(S.settings.device || 'desktop')}__open_app</code>.`, txt('device', 'desktop')),
+    row('Shared token', 'Only if the server uses DESKTOP_TOKEN.', txt('token', '', 'password')),
+    row('Connection', esc(S.status.state === 'connected' ? 'Connected' : (S.status.error || S.status.state)), '<button class="btn" id="sReconnect">Reconnect</button>'),
+  ])}`,
+  abilities: () => {
+    const groups = {};
+    S.catalog.forEach((t) => { (groups[t.category] = groups[t.category] || []).push(t); });
+    return `<h1>What Notch can do</h1><p class="lead">For each action: Notch just does it, asks you first, or can't do it.</p>${Object.entries(groups).map(([cat, list]) => group(esc(cat), list.map((t) => row(esc(human(t.name)), esc(String(t.description).split(/(?<=\.)\s/)[0]),
+      `<div class="seg" data-tool="${t.name}">${[['allow', 'Allow'], ['ask', 'Ask first'], ['off', 'Off']].map(([v, l]) => `<button data-v="${v}" class="${t.policy === v ? 'on' : ''}">${l}</button>`).join('')}</div>`)))).join('')}`;
+  },
+  brain: () => {
+    const det = S.detected.brains || {};
+    const how = { claude: 'Install Claude Code and sign in with your Claude plan.', codex: 'Install the Codex CLI and sign in with ChatGPT.', gemini: 'Optional: Gemini CLI with your Google account.' };
+    return `<h1>Second brain</h1><p class="lead">For big jobs (research, long writing, code, changes in Fusion or KiCad) Notch hands the work to an AI that runs on this computer with your own plan: Claude Code on your Claude plan, or Codex on your ChatGPT plan. Notch tells you when it's done.</p>
+    ${group('On this computer', (det.brains || []).map((b) => row(`${esc(b.label)}${b.plan ? ` <span class="sub" style="display:inline">· ${esc(String(b.plan).replace(/^his\s+/i, 'your '))}</span>` : ''}`, b.path ? esc(b.path) : esc(how[b.id] || ''), `<span class="pill ${b.path ? 'ok' : ''}">${b.id === det.chosen && b.path ? 'In use' : b.path ? 'Ready' : 'Not found'}</span>`)))}
+    ${group('Settings', [
+      row('Use', '', sel('secondBrain.default', [['auto', 'Best available'], ['claude', 'Claude Code'], ['codex', 'Codex (ChatGPT)'], ['gemini', 'Gemini CLI']])),
+      row('Work in folder', '', txt('secondBrain.folder', '~/Documents')),
+      row('Stop after (minutes)', '', txt('secondBrain.timeoutMin', '20', 'number')),
+      row('Let Claude use Autodesk Fusion', 'Fusion\'s own MCP server (Preferences › General › API).', sw('secondBrain.claude.fusion')),
+      row('Claude options', '', txt('secondBrain.claude.args', '--permission-mode acceptEdits')),
+      row('Tools Claude may use without asking', 'e.g. <code>mcp__kicad</code>', txt('secondBrain.claude.allowedTools', '')),
+      row('Job reports', '', '<button class="btn" id="sLogs">Open folder</button>'),
+    ])}`;
+  },
+  routines: () => `<h1>Routines</h1><p class="lead">Your own workflows. Say “Hey Notch, start work” and each step runs in order.</p>
+    <div id="routineList"></div><button class="btn" id="addRoutine">New routine</button>
+    <p class="hint" style="margin-top:16px">One step per line: <code>app: Autodesk Fusion</code> <code>url: mail.google.com</code> <code>folder: ~/Downloads</code> <code>open: ~/Documents/plan.pdf</code> <code>shortcut: Focus</code> <code>quit: Spotify</code> <code>volume: 30</code> <code>wait: 2</code></p>`,
+  snippets: () => `<h1>Snippets &amp; clipboard</h1><p class="lead">Text Notch can paste for you (“paste my address”), and what you copied recently (“what did I copy earlier?”).</p>
+    ${group('', [row('Clipboard history', 'Keeps your last 50 copied texts in memory only. Passwords and keys are never kept.', sw('clipboardHistory'))])}
+    <div class="group-title">Snippets</div><div id="snippetList"></div><button class="btn" id="addSnippet">New snippet</button>`,
+  watch: () => `<h1>Watched folders</h1><p class="lead">Rules that run by themselves when a new file appears. Notch tells you what it did. You can also just say “whenever a new STL lands in Downloads, move it to 3D Models”.</p>
+    <div class="group" id="ruleList"></div>
+    <div class="group-title">New rule</div><div class="group">
+      <div class="row stack"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">When a new
+        <select id="wKind">${[['', 'file'], ['image', 'image'], ['pdf', 'PDF'], ['document', 'document'], ['model3d', '3D model'], ['video', 'video'], ['audio', 'audio'], ['archive', 'archive'], ['installer', 'installer']].map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>
+        appears in <button class="btn small" id="wFolderBtn">Choose folder</button><span class="sub" id="wFolder"></span></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">then
+        <select id="wAction"><option value="move">move it to</option><option value="copy">copy it to</option><option value="convert">convert it to</option><option value="open">open it</option></select>
+        <button class="btn small" id="wToBtn">Choose folder</button><span class="sub" id="wTo"></span><input type="text" id="wFormat" placeholder="jpg" style="width:80px;display:none"></div>
+        <div style="display:flex;justify-content:space-between;align-items:center"><label class="hint"><input type="checkbox" id="wAnnounce" checked> Notch tells me</label><button class="btn primary" id="wAdd">Add rule</button></div></div></div>`,
+  localapps: () => `<h1>Local apps</h1><p class="lead">Apps on this computer with their own Notch connection (MCP), like Autodesk Fusion or KiCad. Notch reaches them through this computer, so it works even when Notch runs on your website.</p>
+    <div class="group" id="appList"></div>
+    <div class="group-title">Add an app</div><div class="group"><div class="row stack">
+      <div style="display:flex;gap:8px"><input type="text" id="aName" placeholder="Name" style="width:140px"><input type="text" id="aWhere" class="wide" placeholder="http://127.0.0.1:1234/mcp  or  node /path/to/server.js"><button class="btn" id="aAdd">Add</button></div></div></div>`,
+  files: () => `<h1>Files &amp; images</h1><p class="lead">Where Notch may work, and the helpers it uses.</p>
+    <div class="group-title">Folders Notch may use</div><div class="group"><div class="row stack"><div id="folderChips"></div><div><button class="btn small" id="addFolder">Add folder…</button></div><div class="hint">Finding, reading, moving and converting only happens inside these. Hidden files and app data are always left alone.</div></div></div>
+    ${group('AI image upscaling', [
+      row('Use', `Right now: ${esc({ realesrgan: 'Real-ESRGAN', stability: 'Stability AI', basic: 'plain resizing', missing: 'not set up' }[S.detected.upscaler] || '')}`, sel('upscaler.provider', [['auto', 'Best available'], ['realesrgan', 'Real-ESRGAN (free, offline)'], ['stability', 'Stability AI (online)'], ['basic', 'Plain resizing']])),
+      row('Real-ESRGAN program', S.detected.realesrgan ? esc(S.detected.realesrgan) : 'realesrgan-ncnn-vulkan from the Real-ESRGAN releases on GitHub', '<button class="btn small" data-pick="upscaler.realesrganPath">Choose…</button>'),
+      row('Stability AI key', 'Also used for background removal on Windows.', txt('upscaler.stabilityKey', 'sk-…', 'password')),
+    ])}
+    ${group('Converters', [
+      row('ffmpeg', S.detected.ffmpeg ? esc(S.detected.ffmpeg) : (S.platform === 'win32' ? 'winget install Gyan.FFmpeg' : 'brew install ffmpeg'), `<span class="pill ${S.detected.ffmpeg ? 'ok' : ''}">${S.detected.ffmpeg ? 'Found' : 'Not found'}</span>`),
+      row('pandoc', S.detected.pandoc ? esc(S.detected.pandoc) : (S.platform === 'win32' ? 'winget install JohnMacFarlane.Pandoc' : 'brew install pandoc'), `<span class="pill ${S.detected.pandoc ? 'ok' : ''}">${S.detected.pandoc ? 'Found' : 'Not found'}</span>`),
+      row('Gmail account for drafts', '', txt('gmailAccount', 'you@gmail.com')),
+    ])}`,
+  permissions: () => {
+    const p = S.permissions;
+    const state = (v) => (v === true || v === 'granted' ? '<span class="pill ok">Allowed</span>' : '<span class="pill bad">Not allowed</span>');
+    const ok = (v) => v === true || v === 'granted';
+    return `<h1>Permissions</h1><p class="lead">macOS asks before Notch can do these. Allow them once.</p>${group('', [
+      row('Typing for you', 'Paste into Gmail and other apps, read your selection, arrange windows.', `${state(p.accessibility)}${ok(p.accessibility) ? '' : ' <button class="btn small" data-perm="accessibility">Open</button>'}`),
+      row('Seeing your screen', '“What\'s on my screen?”', `${state(p.screen)}${ok(p.screen) ? '' : ' <button class="btn small" data-perm="screen">Open</button>'}`),
+      row('Microphone', 'Talk to Notch from this computer.', `${state(p.microphone)}${ok(p.microphone) ? '' : ' <button class="btn small" data-perm="microphone">Allow</button>'}`),
+    ])}`;
+  },
+  about: () => `<h1>About</h1><p class="lead">Notch Desktop ${esc(S.version)}</p>${group('', [
+    row('Undo the last file change', S.undo ? esc(S.undo) : 'Nothing to undo.', `<button class="btn" id="sUndo" ${S.undo ? '' : 'disabled'}>Undo</button>`),
+    row('Second brain job reports', '', '<button class="btn" id="sLogs">Open folder</button>'),
+  ])}`,
+};
+
+function openSettings(which) {
+  if (which) section = which;
+  show('settings');
+}
+
+// Settings and Automations share the row/group helpers and the bind* functions; re-render whichever is showing
+function renderSettings() {
+  if (view === 'auto') { renderAutomations(); return; }
+  if ($('#settings').hidden) return;
+  const list = SECTIONS.filter(([k]) => (k !== 'permissions' || S.platform === 'darwin'));
+  $('#snav').innerHTML = list.map(([k, l]) => `<button class="s ${k === section ? 'on' : ''}" data-s="${k}">${l}</button>`).join('');
+  $$('#snav [data-s]').forEach((b) => { b.onclick = () => { section = b.dataset.s; renderSettings(); $('.scontent').scrollTop = 0; }; });
+  const keep = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.key : null;
+  $('#scontent').innerHTML = RENDER[section]();
+  bindSettings();
+  drawVolume();
+  if (keep) { const el = $(`#scontent [data-key="${keep}"]`); if (el) el.focus(); }
+}
+
+async function save(patch, msg = 'Saved') {
+  S = await notch.setSettings(patch);
+  applyTheme();
+  renderStatus();
+  toast(msg);
+}
+
+function bindSettings() {
+  const root = $('#scontent');
+  $$('[data-key]', root).forEach((el) => {
+    const v = get(S.settings, el.dataset.key);
+    if (el.type === 'checkbox') el.checked = el.dataset.key === 'secondBrain.claude.fusion' ? v !== false : !!v;
+    else el.value = v ?? '';
+    el.addEventListener('change', () => {
+      let val = el.type === 'checkbox' ? el.checked : el.value.trim();
+      if (el.type === 'number') val = Number(val) || 0;
+      save({ [el.dataset.key]: val });
+    });
+  });
+  $$('[data-seg]', root).forEach((box) => {
+    const cur = get(S.settings, box.dataset.seg) || 'system';
+    $$('button', box).forEach((b) => {
+      b.classList.toggle('on', b.dataset.v === cur);
+      b.onclick = async () => { await save({ [box.dataset.seg]: b.dataset.v }); renderSettings(); };
+    });
+  });
+  $$('[data-tool]', root).forEach((box) => {
+    $$('button', box).forEach((b) => {
+      b.onclick = async () => {
+        await save({ tools: { ...(S.settings.tools || {}), [box.dataset.tool]: b.dataset.v } }, `${human(box.dataset.tool)}: ${b.textContent}`);
+        renderSettings();
+      };
+    });
+  });
+  $$('[data-pick]', root).forEach((b) => {
+    b.onclick = async () => { const f = await notch.pickFile(); if (f) { await save({ [b.dataset.pick]: f }); renderSettings(); } };
+  });
+  $$('[data-perm]', root).forEach((b) => { b.onclick = async () => { S = await notch.openPermission(b.dataset.perm); }; });
+  const on = (id, fn) => { const el = $(`#${id}`, root); if (el) el.onclick = fn; };
+  on('sPair', openPairing);
+  on('sReconnect', async () => { S = await notch.reconnect(); renderStatus(); });
+  on('sLogs', () => notch.openLogs());
+  on('sUndo', async () => { toast(await notch.undo()); });
+  on('rGo', async () => {
+    const r = await notch.redeem($('#rAddr').value, $('#rCode').value);
+    toast(r.error || 'Connected');
+    if (!r.error) { S = await notch.state(); renderSettings(); }
+  });
+  on('sRestart', () => {
+    showModal(`<h2>Restart the robot?</h2><p>It'll be back in about 20 seconds.</p><div class="actions"><button class="btn" data-x>Cancel</button><button class="btn primary" id="mRestart">Restart</button></div>`);
+    $('#mRestart').onclick = async () => { closeModal(); await control({ type: 'robot', restart: true }, 'Restarting the robot'); };
+  });
+  const mic = $('#sMic', root);
+  if (mic) mic.onchange = () => control({ type: 'robot', mute: !mic.checked }, mic.checked ? 'Microphone on' : 'Robot muted');
+  $$('[data-pref]', root).forEach((c) => { c.onchange = () => control({ type: 'alert_prefs', prefs: { [c.dataset.pref]: c.checked ? 'on' : 'off' } }, 'Saved'); });
+  $$('[data-pseg] button', root).forEach((b) => {
+    b.onclick = async () => { const r = await control({ type: 'alert_prefs', prefs: { printer: b.dataset.v } }, 'Saved'); if (r) { S.status.quiet = { until: r.until || 0, prefs: r.prefs || {} }; renderSettings(); } };
+  });
+  $$('[data-quiet]', root).forEach((b) => {
+    b.onclick = async () => {
+      const v = b.dataset.quiet;
+      const t = new Date(); if (t.getHours() >= 5) t.setDate(t.getDate() + 1); t.setHours(8, 0, 0, 0);
+      const until = v === '0' ? 0 : v === '1h' ? Date.now() / 1000 + 3600 : t.getTime() / 1000;
+      const r = await control({ type: 'quiet', until }, until ? 'Quiet hours on' : 'Quiet hours off');
+      if (r) { S.status.quiet = { until: r.until || 0, prefs: r.prefs || {} }; renderSettings(); }
+    };
+  });
+  const waOn = $('#waOn', root);
+  if (waOn) waOn.onchange = async () => { waState = await notch.whatsappEnable(waOn.checked); renderSettings(); };
+  on('waOut', () => {
+    showModal('<h2>Unlink WhatsApp?</h2><p>This computer leaves your linked devices. You can link again any time.</p><div class="actions"><button class="btn" data-x>Cancel</button><button class="btn primary" id="mWaOut">Unlink</button></div>');
+    $('#mWaOut').onclick = async () => { closeModal(); waState = await notch.whatsappLogout(); renderSettings(); };
+  });
+  on('waLink', async () => { waState = await notch.whatsappLink(); renderSettings(); });
+  on('waImport', async () => { const r = await notch.whatsappImport(); if (r && r.error) toast(r.error); else if (r && r.ok) toast('Brought over: connecting…'); });
+  if (section === 'pairing') loadDevicesInto($('#sDevices'));
+  if (section === 'routines') bindRoutines();
+  if (section === 'snippets') bindSnippets();
+  if (section === 'watch') bindWatch();
+  if (section === 'localapps') bindApps();
+  if (section === 'files') bindFolders();
+}
+
+async function loadDevicesInto(box) {
+  const r = connected() ? await notch.devices() : { devices: [] };
+  box.innerHTML = (r.devices || []).map((d) => row(esc(d.name), `${esc(d.kind)} · ${d.online ? 'online' : `last seen ${d.last_seen ? new Date(d.last_seen * 1000).toLocaleDateString() : '—'}`}`, `<button class="btn danger small" data-revoke="${d.id}">Unpair</button>`)).join('')
+    || row('<span class="sub">No paired devices yet.</span>', '');
+  $$('[data-revoke]', box).forEach((b) => { b.onclick = async () => { await notch.revoke(b.dataset.revoke); loadDevicesInto(box); }; });
+}
+
+function bindRoutines() {
+  const list = S.settings.routines || [];
+  $('#routineList').innerHTML = list.map((r, i) => `<div class="group" data-i="${i}"><div class="row"><input type="text" class="wide rname" value="${esc(r.name)}" style="font-weight:600;border:0;background:none;padding-left:0"><button class="btn small" data-run>Run</button><button class="btn danger small" data-del>Delete</button></div>
+    <div class="row stack"><textarea spellcheck="false">${esc(r.steps)}</textarea></div></div>`).join('');
+  $$('#routineList [data-i]').forEach((el) => {
+    const i = Number(el.dataset.i);
+    const store = () => { const routines = [...(S.settings.routines || [])]; routines[i] = { name: $('.rname', el).value.trim() || `Routine ${i + 1}`, steps: $('textarea', el).value }; save({ routines }); };
+    $('.rname', el).onchange = store;
+    $('textarea', el).onchange = store;
+    $('[data-run]', el).onclick = async () => { toast('Running…'); await notch.runRoutine(S.settings.routines[i].name); toast('Done'); };
+    $('[data-del]', el).onclick = async () => { await save({ routines: (S.settings.routines || []).filter((_, j) => j !== i) }, 'Deleted'); renderSettings(); };
+  });
+  $('#addRoutine').onclick = async () => { await save({ routines: [...(S.settings.routines || []), { name: 'New routine', steps: 'app: \nurl: ' }] }, 'Added'); renderSettings(); };
+}
+
+function bindSnippets() {
+  const list = S.settings.snippets || [];
+  $('#snippetList').innerHTML = list.map((s, i) => `<div class="group" data-i="${i}"><div class="row"><input type="text" class="wide sname" value="${esc(s.name)}" placeholder="Name, e.g. my address" style="font-weight:600;border:0;background:none;padding-left:0"><button class="btn danger small" data-del>Delete</button></div>
+    <div class="row stack"><textarea spellcheck="false" placeholder="The text to paste">${esc(s.text)}</textarea></div></div>`).join('');
+  $$('#snippetList [data-i]').forEach((el) => {
+    const i = Number(el.dataset.i);
+    const store = () => { const snippets = [...(S.settings.snippets || [])]; snippets[i] = { name: $('.sname', el).value.trim(), text: $('textarea', el).value }; save({ snippets }); };
+    $('.sname', el).onchange = store;
+    $('textarea', el).onchange = store;
+    $('[data-del]', el).onclick = async () => { await save({ snippets: (S.settings.snippets || []).filter((_, j) => j !== i) }, 'Deleted'); renderSettings(); };
+  });
+  $('#addSnippet').onclick = async () => { await save({ snippets: [...(S.settings.snippets || []), { name: '', text: '' }] }, 'Added'); renderSettings(); };
+}
+
+function ruleText(r) {
+  const what = (r.match && (r.match.kinds || [])[0]) ? `${({ model3d: '3D model', pdf: 'PDF' })[r.match.kinds[0]] || r.match.kinds[0]}` : (r.match && r.match.ext && r.match.ext.length ? `.${r.match.ext.join('/.')} file` : 'file');
+  const then = r.action === 'convert' ? `convert to ${String(r.format || '').toUpperCase()}` : r.action === 'open' ? 'open it' : `${r.action} to ${r.to || '?'}`;
+  return `New ${what} in ${r.folder} → ${then}`;
+}
+function bindWatch() {
+  const rules = S.settings.watchRules || [];
+  $('#ruleList').innerHTML = rules.map((r, i) => row(esc(ruleText(r)), r.announce === false ? 'quietly' : 'Notch tells you', `<label class="switch"><input type="checkbox" data-en="${i}" ${r.enabled === false ? '' : 'checked'}><span></span></label><button class="btn danger small" data-del="${i}">Delete</button>`)).join('')
+    || row('<span class="sub">No rules yet.</span>', '');
+  $$('[data-en]').forEach((c) => { c.onchange = () => { const watchRules = [...rules]; watchRules[Number(c.dataset.en)] = { ...watchRules[Number(c.dataset.en)], enabled: c.checked }; save({ watchRules }); }; });
+  $$('#ruleList [data-del]').forEach((b) => { b.onclick = async () => { await save({ watchRules: rules.filter((_, j) => j !== Number(b.dataset.del)) }, 'Deleted'); renderSettings(); }; });
+  let folder = '';
+  let to = '';
+  $('#wFolderBtn').onclick = async () => { folder = await notch.pickFolder() || folder; $('#wFolder').textContent = folder; };
+  $('#wToBtn').onclick = async () => { to = await notch.pickFolder() || to; $('#wTo').textContent = to; };
+  $('#wAction').onchange = () => {
+    const a = $('#wAction').value;
+    $('#wToBtn').style.display = a === 'move' || a === 'copy' ? '' : 'none';
+    $('#wTo').style.display = $('#wToBtn').style.display;
+    $('#wFormat').style.display = a === 'convert' ? '' : 'none';
+  };
+  $('#wAdd').onclick = async () => {
+    const action = $('#wAction').value;
+    if (!folder) { toast('Choose the folder to watch'); return; }
+    if ((action === 'move' || action === 'copy') && !to) { toast('Choose where it goes'); return; }
+    const kind = $('#wKind').value;
+    const rule = { id: `w${Date.now().toString(36)}`, folder, match: kind ? { kinds: [kind] } : {}, action, announce: $('#wAnnounce').checked, enabled: true };
+    if (action === 'move' || action === 'copy') rule.to = to;
+    if (action === 'convert') rule.format = ($('#wFormat').value || 'jpg').toLowerCase();
+    await save({ watchRules: [...rules, rule] }, 'Rule added');
+    renderSettings();
+  };
+}
+
+function bindApps() {
+  const apps = S.settings.localApps || [];
+  const status = Object.fromEntries((S.localApps || []).map((s) => [s.name, s]));
+  $('#appList').innerHTML = apps.map((a, i) => {
+    const s = status[a.name] || {};
+    const sub = a.enabled ? (s.connected ? `Connected · ${s.toolCount}${s.totalTools > s.toolCount ? ` of ${s.totalTools}` : ''} tools${s.note ? ` · ${s.note}` : ''}` : (s.error || 'Connecting…')) : (a.url || [a.command, ...(a.args || [])].join(' '));
+    return row(esc(a.name.replace(/^\w/, (c) => c.toUpperCase())), esc(sub), `<label class="switch"><input type="checkbox" data-en="${i}" ${a.enabled ? 'checked' : ''}><span></span></label><button class="btn danger small" data-del="${i}">Remove</button>`);
+  }).join('') || row('<span class="sub">No local apps.</span>', '');
+  $$('#appList [data-en]').forEach((c) => { c.onchange = async () => { const localApps = [...apps]; localApps[Number(c.dataset.en)] = { ...localApps[Number(c.dataset.en)], enabled: c.checked }; await save({ localApps }); renderSettings(); }; });
+  $$('#appList [data-del]').forEach((b) => { b.onclick = async () => { await save({ localApps: apps.filter((_, j) => j !== Number(b.dataset.del)) }, 'Removed'); renderSettings(); }; });
+  $('#aAdd').onclick = async () => {
+    const name = $('#aName').value.trim().toLowerCase().replace(/[^a-z0-9_]+/g, '_');
+    const where = $('#aWhere').value.trim();
+    if (!name || !where) { toast('Give it a name and an address or command'); return; }
+    const app = /^https?:\/\//.test(where) ? { name, url: where, enabled: true } : { name, command: where.split(/\s+/)[0], args: where.split(/\s+/).slice(1), enabled: true };
+    await save({ localApps: [...apps, app] }, 'Added');
+    renderSettings();
+  };
+}
+
+function bindFolders() {
+  const folders = S.settings.folders || [];
+  $('#folderChips').innerHTML = folders.map((f, i) => `<span class="folder">${esc(f)}<button data-i="${i}" title="Remove">${ICON.x}</button></span>`).join('') || '<span class="hint">No folders: file tools will refuse everything.</span>';
+  $$('#folderChips button').forEach((b) => { b.onclick = async () => { await save({ folders: folders.filter((_, i) => i !== Number(b.dataset.i)) }, 'Removed'); renderSettings(); }; });
+  $('#addFolder').onclick = async () => { S = await notch.addFolder(); renderSettings(); };
+}
+
+// ---------------- wiring ----------------
+
+function renderAll() {
+  applyTheme();
+  renderStatus();
+}
+
+// ---------------- sections ----------------
+
+let view = 'home';
+const VIEWS = { home: '#v-home', chats: '#v-chats', files: '#v-files', auto: '#v-auto', settings: '#settings' };
+function show(v) {
+  view = v;
+  for (const [k, sel] of Object.entries(VIEWS)) $(sel).hidden = k !== v;
+  $$('#side [data-view]').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
+  if (v === 'home') { renderHome(); clearUnread(); } else if (v === 'chats') { loadConversations(); if (!chats.selected) selectDefaultChat(); } else if (v === 'files') renderFiles(); else if (v === 'auto') renderAutomations(); else if (v === 'settings') renderSettings();
+  renderChatList();
+}
+$$('#side [data-view]').forEach((b) => { b.onclick = () => show(b.dataset.view); });
+
+const SRC_ICON = {
+  voice: '<svg class="src" viewBox="0 0 24 24" aria-label="Said out loud"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>',
+  computer: '<svg class="src" viewBox="0 0 24 24" aria-label="Typed on a computer"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2.5 19h19"/></svg>',
+  phone: '<svg class="src" viewBox="0 0 24 24" aria-label="Typed on the phone"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg>',
+};
+SRC_ICON.web = SRC_ICON.phone;
+const store = { get: (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* private */ } } };
+function setSide(off, keep = true) {
+  document.body.classList.toggle('side-off', off);
+  const k = S && S.platform === 'darwin' ? '⌘\\' : 'Ctrl+\\';
+  $('#sideToggle').title = `${off ? 'Show' : 'Hide'} the sidebar (${k})`;
+  $('#sideToggle').setAttribute('aria-label', off ? 'Show the sidebar' : 'Hide the sidebar');
+  if (keep) store.set('notchSideOff', off ? '1' : '0');
+}
+$('#sideToggle').onclick = () => setSide(!document.body.classList.contains('side-off'));
+document.addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key === '\\') { e.preventDefault(); setSide(!document.body.classList.contains('side-off')); }
+});
+function ago(ms) {
+  const d = Date.now() - ms;
+  if (d < 60e3) return 'now';
+  if (d < 3600e3) return `${Math.round(d / 60e3)} min ago`;
+  if (new Date(ms).toDateString() === new Date().toDateString()) return clock(ms);
+  if (d < 6 * 86400e3) return new Date(ms).toLocaleDateString([], { weekday: 'short' }) + ' ' + clock(ms);
+  return new Date(ms).toLocaleDateString([], { day: 'numeric', month: 'short' });
+}
+function when(ms) {                              // a reminder's time: "in 4 min", "today 7:00", "Mon 9:30"
+  const d = ms - Date.now();
+  if (d < 0) return 'now';
+  if (d < 3600e3) return `in ${Math.max(1, Math.round(d / 60e3))} min`;
+  const t = new Date(ms);
+  const today = t.toDateString() === new Date().toDateString();
+  const tomorrow = t.toDateString() === new Date(Date.now() + 86400e3).toDateString();
+  return `${today ? 'today' : tomorrow ? 'tomorrow' : t.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })} ${clock(ms)}`;
+}
+
+// ---------------- Home ----------------
+
+const home = { alerts: [], tracking: null, files: [], allAlerts: false, seen: Number(store.get('notchAlertsSeen', '0')) || 0 };
+const ALERT = {
+  approval: ['Needs your OK', '<path d="M12 4l8.5 15h-17z"/><path d="M12 10v4M12 16.8v.2"/>'],
+  job: ['Job', '<path d="M12 3l2.2 5.3L20 9l-4.4 3.8L17 19l-5-3-5 3 1.4-6.2L4 9l5.8-.7z"/>'],
+  printer: ['Print farm', '<path d="M7 9V4h10v5M7 17H5a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-2"/><path d="M7 14h10v6H7z"/>'],
+  reminder: ['Reminder', '<circle cx="12" cy="13" r="7"/><path d="M12 9.5V13l2.5 2M5 4.5L3 6.5M19 4.5l2 2"/>'],
+  whatsapp: ['WhatsApp', '<path d="M5 19l1.2-3.6A7.5 7.5 0 1 1 9 18.6z"/>'],
+  failed: ['Failed', '<circle cx="12" cy="12" r="8"/><path d="M9 9l6 6M15 9l-6 6"/>'],
+};
+const aIcon = (k) => `<svg viewBox="0 0 24 24">${(ALERT[k] || ALERT.job)[1]}</svg>`;
+function markUnread() {
+  const n = home.alerts.filter((a) => a.t * 1000 > home.seen).length;
+  $('#homeBadge').hidden = !n;
+}
+function clearUnread() {
+  setTimeout(() => {                             // leave the "new" dots up while he looks, mark seen after
+    if (view !== 'home') return;
+    home.seen = Date.now();
+    store.set('notchAlertsSeen', String(home.seen));
+    $('#homeBadge').hidden = true;
+  }, 4000);
+}
+
+const mmss = (sec) => `${Math.floor((sec || 0) / 60)}:${String(Math.floor((sec || 0) % 60)).padStart(2, '0')}`;
+const wifiWord = (rssi) => (rssi >= -55 ? 'great' : rssi >= -67 ? 'good' : rssi >= -75 ? 'okay' : 'weak');
+function wifiBars(rssi) {
+  const n = rssi >= -55 ? 4 : rssi >= -67 ? 3 : rssi >= -75 ? 2 : 1;
+  return `<span class="wifi" aria-hidden="true">${[1, 2, 3, 4].map((i) => `<i class="${i <= n ? 'on' : ''}" style="height:${3 + i * 2}px"></i>`).join('')}</span>`;
+}
+const quietOn = () => !!(S.status.quiet && S.status.quiet.until > Date.now() / 1000);
+const keyLabel = (k) => String(k || '').replace(/CommandOrControl|Command/, '⌘').replace('Alt', S.platform === 'darwin' ? '⌥' : 'Alt+')
+  .replace('Shift', S.platform === 'darwin' ? '⇧' : 'Shift+').replace('Control', S.platform === 'darwin' ? '⌃' : 'Ctrl+').replace(/\+/g, '');
+function meetingWord(m) {
+  return { uploading: 'Sending the meeting…', transcribing: 'Writing down the meeting…', summarizing: 'Summing up the meeting…' }[m.stage] || 'Working on the meeting…';
+}
+
+function renderHomeStatus() {
+  const box = $('#hstatus');
+  if (!box || !S) return;
+  const st = S.status;
+  const ok = st.state === 'connected';
+  const r = st.robot || {};
+  const job = (home.tracking && home.tracking.jobs && home.tracking.jobs[0]) || null;
+  const online = ok && st.deviceOnline;
+  const robotTip = [r.fw ? `Firmware ${r.fw}` : '', r.ip || '', r.rssi != null ? `Wi-Fi ${r.rssi} dBm` : ''].filter(Boolean).join(' · ');
+  box.innerHTML = [
+    `<span class="hs" title="${esc(robotTip)}"><i class="dot ${online ? 'ok' : ''}"></i>Robot ${ok ? (online ? 'online' : 'offline') : 'unknown'}${online && r.rssi != null ? ` ${wifiBars(r.rssi)}<span>Wi-Fi ${wifiWord(r.rssi)}</span>` : ''}</span>`,
+    online && r.muted ? '<span class="hs warn">Microphone off</span>' : '',
+    S.volume && ok ? `<span class="hs">Volume ${S.volume.level}</span>` : '',
+    `<span class="hs"><i class="dot ${ok ? (S.settings.paused ? 'warn' : 'ok') : 'bad'}"></i>${esc(S.settings.label)} ${S.settings.paused ? 'paused' : ok ? 'connected' : 'offline'}</span>`,
+    ok && quietOn() ? `<span class="hs">Quiet until ${esc(clock(st.quiet.until * 1000))}</span>` : '',
+    job ? `<span class="hs"><span class="spin"></span>${esc(job.brain || 'Claude')} working</span>` : '',
+  ].join('');
+}
+
+// Snip and ask, a meeting, quiet hours, the robot's microphone: one tap each
+function drawQuick() {
+  const box = $('#qas');
+  if (!box || !S) return;
+  const st = S.status;
+  const ok = connected();
+  const m = S.meeting;
+  const rec = m && (m.stage === 'recording' || m.stage === 'starting');
+  const busy = m && !rec && !['done', 'error'].includes(m.stage);
+  const muted = !!(st.robot && st.robot.muted);
+  const chips = [`<button class="qa" data-qa="snip" title="Drag a box around anything on screen, then ask Notch about it">${QI.snip}Snip and ask${S.snipShortcut ? `<kbd>${esc(keyLabel(S.snipShortcut))}</kbd>` : ''}</button>`];
+  if (S.meetingsAvailable) {
+    chips.push(rec ? `<button class="qa on" data-qa="meetStop" title="Stop and write it up"><i class="recdot"></i>Stop recording · ${mmss(m.seconds)}</button>`
+      : busy ? `<button class="qa" disabled><span class="spin"></span>${esc(meetingWord(m))}</button>`
+        : `<button class="qa" data-qa="meet" ${ok ? '' : 'disabled'} title="Records the call (other people and you), then Notch writes notes into Files">${QI.meet}Record a meeting</button>`);
+  }
+  chips.push(quietOn() ? `<button class="qa on" data-qa="quietOff" title="Turn quiet hours off">${QI.moon}Quiet until ${esc(clock(st.quiet.until * 1000))}</button>`
+    : `<button class="qa" data-qa="quiet" ${ok ? '' : 'disabled'} title="The robot stays quiet for an hour (timers and reminders still ring)">${QI.moon}Quiet for an hour</button>`);
+  if ((ok && st.deviceOnline) || muted) {
+    chips.push(`<button class="qa${muted ? ' on' : ''}" data-qa="mute" title="${muted ? 'Turn the robot\'s microphone back on' : 'The robot stops listening, even for “Hey Notch”'}">${muted ? QI.micOff : QI.mic}${muted ? 'Robot microphone off' : 'Mute the robot'}</button>`);
+  }
+  box.innerHTML = chips.join('');
+  $$('[data-qa]', box).forEach((b) => {
+    b.onclick = async () => {
+      const q = b.dataset.qa;
+      if (q === 'snip') notch.snip();
+      else if (q === 'meet') { const r = await notch.meetingStart(); if (r && r.error) toast(r.error); }
+      else if (q === 'meetStop') notch.meetingStop();
+      else if (q === 'quiet') control({ type: 'quiet', until: Date.now() / 1000 + 3600 }, 'Quiet for an hour');
+      else if (q === 'quietOff') control({ type: 'quiet', until: 0 }, 'Quiet hours off');
+      else if (q === 'mute') control({ type: 'robot', mute: !muted }, muted ? 'Microphone on' : 'Robot muted');
+    };
+  });
+  if (m && m.stage === 'error' && m.error && home.meetingErr !== m.id) { home.meetingErr = m.id; toast(m.error.slice(0, 140)); }
+}
+
+// one control message to the server; says what went wrong, if anything
+async function control(msg, okText) {
+  const r = await notch.server(msg);
+  if (!r || r.error || r.ok === false) { toast(String((r && (r.error || r.text)) || 'That didn\'t work').slice(0, 160)); return null; }
+  if (okText) toast(okText);
+  return r;
+}
+
+// ---------------- the morning brief ----------------
+
+function briefHtml() {
+  const b = home.brief;
+  if (!b || !b.show || store.get('notchBriefHidden', '') === b.date) return '';
+  const lines = [];
+  if (b.reminders && b.reminders.length) lines.push(['Today', b.reminders.slice(0, 4).map((r) => `${clock(r.at * 1000)} ${r.text}`).join(' · ')]);
+  const p = b.printing;
+  if (p) {
+    const n = (v) => (Array.isArray(v) ? v.length : Number(v) || 0);          // names (printing, done, errors) or counts
+    const who = (v) => (Array.isArray(v) && v.length && v.length <= 3 ? ` (${v.join(', ')})` : '');
+    const bits = [n(p.printing) && `${n(p.printing)} printing`, n(p.done) && `${n(p.done)} finished${who(p.done)}`, n(p.ready) && `${n(p.ready)} ready`,
+      n(p.errors) && `${n(p.errors)} with a problem${who(p.errors)}`, n(p.offline) && `${n(p.offline)} offline`].filter(Boolean);
+    if (bits.length) lines.push(['Print farm', bits.join(', ')]);
+  }
+  if (b.whatsapp && b.whatsapp.unread) lines.push(['WhatsApp', `${b.whatsapp.unread} unread${(b.whatsapp.from || []).length ? ` from ${b.whatsapp.from.slice(0, 3).join(', ')}` : ''}`]);
+  const o = b.overnight || {};
+  const ob = [];
+  if (o.jobs && o.jobs.length) ob.push(`${o.jobs.length} job${o.jobs.length > 1 ? 's' : ''} finished${o.jobs.some((j) => !j.ok) ? ', not all well' : ''}`);
+  if (o.alerts) ob.push(`${o.alerts} alert${o.alerts > 1 ? 's' : ''}`);
+  if (ob.length) lines.push(['Overnight', ob.join(' · ')]);
+  if (!lines.length) lines.push(['', 'A clear morning. Nothing is waiting for you.']);
+  return `<div class="brief"><div class="bhead"><span>Your morning</span><button class="icon small" id="briefX" title="Hide until tomorrow" aria-label="Hide until tomorrow">${ICON.x}</button></div>
+    ${lines.map(([k, v]) => `<div class="bline">${k ? `<b>${esc(k)}</b>` : ''}<span>${esc(v)}</span></div>`).join('')}</div>`;
+}
+function drawBrief() {
+  const box = $('#hbrief');
+  if (!box) return;
+  box.innerHTML = briefHtml();
+  const x = $('#briefX', box);
+  if (x) x.onclick = () => { store.set('notchBriefHidden', home.brief.date); drawBrief(); };
+}
+
+function alertActions(a) {
+  if (a.state === 'done' || a.state === 'expired') return a.result ? `<div class="ares ${a.state}">${esc(a.result)}</div>` : '';
+  const acts = a.actions || [];
+  const b = [];
+  const mine = a.kind === 'approval' && a.computer === S.settings.label && (S.approvals || []).some((x) => x.id === a.approval_id);
+  if (!mine && acts.includes('allow')) b.push('<button class="btn small primary" data-aact="allow">Allow</button><button class="btn small" data-aact="deny">Not now</button>');
+  if (acts.includes('reply')) b.push('<button class="btn small" data-aact="replyOpen">Reply</button>');
+  if (acts.includes('retry')) b.push('<button class="btn small" data-aact="retry">Try again</button>');
+  if (acts.includes('snooze')) b.push('<button class="btn small" data-aact="snooze" data-min="10">Again in 10 min</button><button class="btn small" data-aact="snooze" data-min="60">In an hour</button>');
+  return b.length ? `<div class="aacts">${b.join('')}</div>` : '';
+}
+
+function alertsHtml() {
+  const all = home.alerts.filter((a) => !a.dismissed && a.result !== 'Dismissed');
+  const list = all.slice(0, home.allAlerts ? 60 : 5);
+  if (!list.length) return '';
+  return `<div class="hsec"><div class="hhead"><span>Alerts</span>${all.length > 5 ? `<button class="link" id="allAlerts">${home.allAlerts ? 'Show less' : 'See all'}</button>` : ''}</div>
+    <div class="group alist">${list.map((a) => `<div class="arow${a.t * 1000 > home.seen ? ' new' : ''}${a.state === 'done' || a.state === 'expired' ? ' settled' : ''}" data-aid="${esc(a.id)}">
+      <span class="aic k-${esc(a.kind)}" title="${esc((ALERT[a.kind] || ['Alert'])[0])}">${aIcon(a.kind)}</span>
+      <div class="grow"><b>${esc(a.title)}</b>${a.text ? `<small>${esc(a.text)}</small>` : ''}${alertActions(a)}
+        <form class="areply" hidden><input placeholder="Reply to ${esc(a.chat || 'them')} on WhatsApp…" autocomplete="off"><button class="btn small primary">Send</button></form></div>
+      <time>${esc(ago(a.t * 1000))}</time>
+      <button class="icon small ax" data-aact="dismiss" title="Dismiss" aria-label="Dismiss">${ICON.x}</button></div>`).join('')}</div></div>`;
+}
+
+function drawAlerts() {
+  const box = $('#halerts');
+  if (!box) return;
+  if (box.querySelector('.areply:not([hidden]) input') === document.activeElement) return;   // typing a reply: later
+  box.innerHTML = alertsHtml();
+  const all = $('#allAlerts', box);
+  if (all) all.onclick = () => { home.allAlerts = !home.allAlerts; drawAlerts(); };
+  $$('[data-aid]', box).forEach((row) => {
+    const id = row.dataset.aid;
+    $$('[data-aact]', row).forEach((b) => {
+      b.onclick = async () => {
+        const act = b.dataset.aact;
+        if (act === 'replyOpen') { const f = $('.areply', row); f.hidden = false; $('input', f).focus(); return; }
+        b.disabled = true;
+        const r = await control({ type: 'alert_action', id, action: act, ...(act === 'snooze' ? { minutes: Number(b.dataset.min) } : {}) });
+        b.disabled = false;
+        if (r && r.text) toast(r.text.slice(0, 140));
+      };
+    });
+    const f = $('.areply', row);
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const text = $('input', f).value.trim();
+      if (!text) return;
+      $('button', f).disabled = true;
+      const r = await control({ type: 'alert_action', id, action: 'reply', text });
+      $('button', f).disabled = false;
+      if (r) { toast(r.text || 'Sent'); f.hidden = true; }
+    };
+  });
+}
+
+const tacts = (edit = true) => `<span class="tacts">${edit ? `<button class="icon small" data-t="edit" title="Change" aria-label="Change">${ICON.edit}</button>` : ''}<button class="icon small" data-t="cancel" title="Stop this" aria-label="Stop this">${ICON.x}</button></span>`;
+const tswitch = (on) => `<label class="switch sm"><input type="checkbox" data-t="switch" ${on ? 'checked' : ''}><span></span></label>`;
+function localInput(ms) {
+  const d = new Date(ms);
+  const two = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}T${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
+// offline: what Notch told us last time, with when
+const staleNote = () => (connected() || !home.cachedAt ? '' : `<span class="saved">Offline · updated ${esc(ago(home.cachedAt))}</span>`);
+
+function trackingHtml() {
+  const t = home.tracking;
+  if (!t) return connected() ? '' : '<div class="hsec"><div class="hhead"><span>Keeping track of</span></div><p class="hint">Connect to Notch to see your reminders and what it watches.</p></div>';
+  const parts = [];
+  if (t.reminders.length) {
+    parts.push(`<div class="tsub">Reminders &amp; timers</div>${t.reminders.map((r) => `<div class="titem" data-kind="rem" data-id="${esc(r.id)}"><span class="tk">${r.kind === 'timer' ? 'Timer' : 'Reminder'}</span><span class="grow">${esc(r.text)}</span><time data-at="${r.at * 1000}">${esc(when(r.at * 1000))}</time>${tacts(r.kind !== 'timer' || true)}</div>`).join('')}`);
+  }
+  if (t.jobs.length) {
+    parts.push(`<div class="tsub">Working on</div>${t.jobs.map((j) => `<div class="titem" data-kind="job" data-id="${esc(j.id)}" data-computer="${esc(j.computer || '')}"><span class="spin"></span><span class="grow">${esc(j.task)}<small>${esc(j.line || '')}</small></span><span class="sub">${esc(j.brain || '')}</span><button class="btn small quiet" data-t="stop">Stop</button></div>`).join('')}`);
+  }
+  if (t.watching.length) {
+    parts.push(`<div class="tsub">Watching</div>${t.watching.map((w) => {
+      const kind = w.source ? 'src' : w.kind === 'folder' ? 'rule' : 'watch';
+      const ctl = !w.removable ? '' : kind === 'watch' ? tacts() : tswitch(w.enabled !== false);
+      return `<div class="titem${w.enabled === false ? ' off' : ''}" data-kind="${kind}" data-id="${esc(w.id)}" data-source="${esc(w.source || '')}" data-rule="${esc(w.rule_id || '')}" data-computer="${esc(w.computer || '')}"><span class="grow">${esc(w.title)}${w.detail ? `<small>${esc(w.detail)}</small>` : ''}</span>${ctl}</div>`;
+    }).join('')}`);
+  }
+  const autos = (t.automations || []).filter((a) => a.enabled);
+  if (autos.length) {
+    parts.push(`<div class="tsub">Automations</div>${autos.map((a) => `<div class="titem link-row" data-goto="auto"><span class="tk">${a.kind === 'trigger' ? 'When' : 'Schedule'}</span><span class="grow">${esc(a.title)}</span></div>`).join('')}`);
+  }
+  return `<div class="hsec"><div class="hhead"><span>Keeping track of</span>${staleNote() || (t.saved ? '<span class="saved">Saved on Notch</span>' : '')}</div>
+    <div class="group track">${parts.join('') || '<div class="titem"><span class="grow sub">Nothing right now. Ask Notch to remind you, set a timer, or watch a WhatsApp chat.</span></div>'}</div></div>`;
+}
+
+// What he asked Notch to remember ("remember that my PCB supplier is JLCPCB"), newest first
+function notesHtml() {
+  const t = home.tracking;
+  if (!t) return '';
+  const idx = t.notes.map((n, i) => i).reverse();
+  const shown = home.allNotes ? idx : idx.slice(0, 8);
+  const rows = shown.map((i) => `<div class="titem" data-kind="note" data-id="${i}"><span class="grow">${esc(t.notes[i])}</span>${tacts()}</div>`).join('')
+    + (t.notes.length > 8 ? `<div class="titem"><button class="link" id="allNotes">${home.allNotes ? 'Show fewer' : `Show all ${t.notes.length}`}</button></div>` : '');
+  return `<div class="hsec"><div class="hhead"><span>Remembering</span>${staleNote()}</div>
+    <div class="group track">${rows || '<div class="titem"><span class="grow sub">Nothing yet. Say “Hey Notch, remember that…” and it shows up here.</span></div>'}</div></div>`;
+}
+
+function drawTracking() {
+  if (!$('#htrack') || home.editing) return;               // don't wipe an edit he's in the middle of
+  $('#htrack').innerHTML = trackingHtml();
+  $('#hnotes').innerHTML = notesHtml();
+  const more = $('#allNotes');
+  if (more) more.onclick = () => { home.allNotes = !home.allNotes; drawTracking(); };
+  for (const box of [$('#htrack'), $('#hnotes')]) bindTrack(box);
+}
+
+function bindTrack(box) {
+  $$('[data-goto]', box).forEach((r) => { r.onclick = () => show(r.dataset.goto); });
+  box.onchange = async (e) => {
+    const c = e.target.closest('[data-t="switch"]');
+    if (!c) return;
+    const row = c.closest('[data-kind]');
+    const d = row.dataset;
+    if (d.kind === 'src') await control({ type: 'track', action: 'source', source: d.source, enabled: c.checked }, c.checked ? 'On' : 'Off');
+    else if (d.kind === 'rule') await control({ type: 'track', action: 'toggle_rule', computer: d.computer, id: d.rule, enabled: c.checked }, c.checked ? 'Rule on' : 'Rule off');
+  };
+  box.onclick = async (e) => {
+    const b = e.target.closest('[data-t]');
+    if (!b || b.dataset.t === 'switch') return;
+    const row = b.closest('[data-kind]');
+    const d = row.dataset;
+    const t = home.tracking;
+    if (b.dataset.t === 'stop') { b.disabled = true; await control({ type: 'track', action: 'stop_job', computer: d.computer, id: Number(d.id) || d.id }, 'Stopping it'); return; }
+    if (b.dataset.t === 'cancel') {
+      row.classList.add('going');
+      let r = null;
+      if (d.kind === 'rem') r = await control({ type: 'track', action: 'cancel_reminder', id: d.id }, 'Cancelled');
+      else if (d.kind === 'watch') r = await control({ type: 'track', action: 'stop_watch', id: d.id }, 'Stopped watching');
+      else if (d.kind === 'note') r = await control({ type: 'track', action: 'forget_note', index: Number(d.id), text: t.notes[Number(d.id)] }, 'Forgotten');
+      if (!r) row.classList.remove('going');
+      return;
+    }
+    if (b.dataset.t === 'edit') editTrack(row);
+  };
+}
+
+// The edit form, in place of the row
+function editTrack(row) {
+  const d = row.dataset;
+  const t = home.tracking;
+  let form = '';
+  if (d.kind === 'rem') {
+    const r = t.reminders.find((x) => String(x.id) === d.id);
+    if (!r) return;
+    form = `<input name="text" value="${esc(r.text)}" class="wide"><input name="at" type="datetime-local" value="${localInput(r.at * 1000)}">`;
+  } else if (d.kind === 'watch') {
+    const w = t.watching.find((x) => x.id === d.id);
+    if (!w) return;
+    form = `<input name="chat" value="${esc(w.chat || '')}" placeholder="Chat or person"><input name="words" class="wide" value="${esc((w.words || []).join(', '))}" placeholder="Only when it mentions… (empty = every message)">
+      <label class="hint inl"><input type="checkbox" name="aloud" ${w.say_aloud !== false ? 'checked' : ''}> say it out loud</label>`;
+  } else if (d.kind === 'note') {
+    form = `<input name="text" class="wide" value="${esc(t.notes[Number(d.id)])}">`;
+  }
+  home.editing = true;
+  row.classList.add('editing');
+  row.innerHTML = `<form class="tedit">${form}<span class="tbtns"><button class="btn small primary">Save</button><button type="button" class="btn small quiet" data-close>Cancel</button></span></form>`;
+  const f = $('form', row);
+  const close = () => { home.editing = false; drawTracking(); };
+  $('[data-close]', f).onclick = close;
+  f.onkeydown = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+  $('input', f).focus();
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const v = (n) => (f.elements[n] ? f.elements[n].value.trim() : '');
+    let msg;
+    if (d.kind === 'rem') {
+      const at = new Date(v('at')).getTime();
+      if (!at || at < Date.now()) { toast('Pick a time that hasn\'t passed'); return; }
+      msg = { type: 'track', action: 'update_reminder', id: d.id, at: at / 1000, text: v('text') };
+    } else if (d.kind === 'watch') {
+      msg = { type: 'track', action: 'update_watch', id: d.id, chat: v('chat'), words: v('words').split(',').map((x) => x.trim()).filter(Boolean), say_aloud: f.elements.aloud.checked };
+    } else {
+      if (!v('text')) { toast('Empty: use ✕ to forget it'); return; }
+      msg = { type: 'track', action: 'update_note', index: Number(d.id), text: t.notes[Number(d.id)], new_text: v('text') };
+    }
+    $('button', f).disabled = true;
+    const r = await control(msg, 'Saved');
+    if (r) close(); else $('button', f).disabled = false;
+  };
+}
+
+function todayHtml() {
+  const today = new Date().toDateString();
+  const convs = chats.list.filter((c) => new Date(c.end * 1000).toDateString() === today).slice(0, 5);
+  const files = home.files.filter((f) => new Date(f.at).toDateString() === today).slice(0, 8);
+  if (!convs.length && !files.length) return '';
+  return `<div class="hsec"><div class="hhead"><span>Today</span></div>
+    ${convs.length ? `<div class="group">${convs.map((c) => `<button class="crow flat" data-open="${esc(c.id)}"><div class="ct">${esc(c.title || c.preview || 'Conversation')}</div><div class="cm">${(c.sources || []).map((x) => SRC_ICON[x] || '').join('')}<span>${esc(clock(c.end * 1000))}</span>${c.open ? '<span class="now">now</span>' : ''}</div></button>`).join('')}</div>` : ''}
+    ${files.length ? `<div class="hfiles">${files.map((f) => fileThumb(f)).join('')}</div>` : ''}</div>`;
+}
+
+function routinesHtml() {
+  const list = S.settings.routines || [];
+  if (!list.length) return '';
+  return `<div class="hsec"><div class="hhead"><span>Routines</span></div><div class="chips left">${list.map((r) => `<button class="chip" data-routine="${esc(r.name)}">${esc(r.name)}</button>`).join('')}</div></div>`;
+}
+
+let homeBusy = false;
+async function renderHome() {
+  if (!S || homeBusy) return;
+  homeBusy = true;
+  try {
+    if (connected()) {
+      const needBrief = Date.now() - (home.briefAt || 0) > 10 * 60000;
+      const [al, tr, br] = await Promise.all([notch.alerts(), notch.tracking(), needBrief ? notch.server({ type: 'brief' }) : null]);
+      if (al && Array.isArray(al.items)) home.alerts = al.items;
+      if (tr && Array.isArray(tr.reminders)) home.tracking = tr;
+      if (br && !br.error) { home.brief = br; home.briefAt = Date.now(); }
+      if (home.tracking) {
+        home.cachedAt = Date.now();
+        store.set('notchHomeCache', JSON.stringify({ at: home.cachedAt, alerts: home.alerts.slice(0, 60), tracking: home.tracking, brief: home.brief }));
+      }
+    } else if (!home.tracking) {                   // not connected (yet): what Notch told us last time
+      try {
+        const c = JSON.parse(store.get('notchHomeCache', 'null'));
+        if (c && c.tracking) Object.assign(home, { alerts: c.alerts || [], tracking: c.tracking, brief: c.brief || null, cachedAt: c.at });
+      } catch { /* nothing kept */ }
+    }
+    home.files = await notch.files();
+  } finally { homeBusy = false; }
+  const box = $('#home');
+  const typed = $('#haskIn') ? $('#haskIn').value : '';
+  if (!$('#hask', box)) {
+    box.innerHTML = `<h1 class="greet" id="hgreet"></h1>
+      <div class="hstatus" id="hstatus"></div>
+      <form class="hask" id="hask"><input id="haskIn" placeholder="Ask Notch anything…" autocomplete="off">
+        <button type="submit" class="send" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button></form>
+      <div class="qas" id="qas"></div>
+      <div id="hbrief"></div><div id="approvals"></div><div id="halerts"></div><div id="htrack"></div><div id="hnotes"></div><div id="htoday"></div><div id="hroutines"></div>`;
+    $('#haskIn').value = typed;
+    $('#hask').onsubmit = async (e) => {         // asking from Home continues the conversation going on now
+      e.preventDefault();
+      const text = $('#haskIn').value.trim();
+      if (!text) return;
+      $('#haskIn').value = '';
+      await openCurrentChat();
+      send(text);
+    };
+  }
+  $('#hgreet').textContent = greeting();
+  box.classList.toggle('offline', !connected());   // the controls need Notch: greyed out until it's back
+  renderHomeStatus();
+  drawQuick();
+  drawBrief();
+  renderApprovals(S.approvals || []);
+  drawAlerts();
+  drawTracking();
+  $('#htoday').innerHTML = todayHtml();
+  $('#hroutines').innerHTML = routinesHtml();
+  markUnread();
+  $$('[data-open]', box).forEach((b) => { b.onclick = () => { show('chats'); openChat(b.dataset.open); }; });
+  $$('[data-routine]', box).forEach((b) => { b.onclick = async () => toast(String(await notch.runRoutine(b.dataset.routine)).slice(0, 120)); });
+  bindThumbs($('#htoday'));
+}
+setInterval(() => { $$('#home time[data-at]').forEach((t) => { t.textContent = when(Number(t.dataset.at)); }); }, 30000);
+
+// ---------------- Chats (the list is in the sidebar, under Home / Files / Automations) ----------------
+
+const chats = { list: [], selected: null, conv: null, q: '', newAt: 0, pins: [], found: null };
+const liveChat = () => chats.selected === 'new' || !!(chats.conv && chats.conv.open);
+
+async function loadConversations() {
+  if (!connected()) {
+    if (!chats.list.length) { try { chats.list = JSON.parse(store.get('notchChatsCache', '[]')) || []; } catch { /* none */ } }
+    renderChatList();
+    return;
+  }
+  const r = await notch.conversations();
+  if (!r || !Array.isArray(r.items)) return;
+  chats.list = r.items;
+  store.set('notchChatsCache', JSON.stringify(r.items.slice(0, 80)));
+  if (chats.selected === 'new') {               // what he typed in "New chat" is now a conversation on the server
+    const cur = chats.list.find((c) => c.open && c.end * 1000 >= chats.newAt - 3000);
+    if (cur) { chats.selected = cur.id; chats.conv = { ...cur }; renderChatHead(); }
+  } else if (chats.conv) {
+    const now = chats.list.find((c) => c.id === chats.conv.id);
+    if (now) { chats.conv = { ...chats.conv, ...now }; renderChatHead(); }
+  }
+  renderChatList();
+}
+
+async function loadPins() {
+  const r = connected() ? await notch.server({ type: 'pins' }) : null;
+  if (r && Array.isArray(r.items)) chats.pins = r.items;
+  renderChatList();
+  markPinned();
+}
+function markPinned() {
+  if (!chats.conv) return;
+  $$('#thread .msg.notch[data-t]').forEach((el) => {
+    const on = chats.pins.some((p) => p.conversation === chats.conv.id && Math.abs(p.t - Number(el.dataset.t)) < 0.5);
+    el.classList.toggle('pinned', on);
+    const b = $('.mpin', el);
+    if (b) b.title = on ? 'Unpin' : 'Pin this reply';
+  });
+}
+async function togglePin(conversation, t, text) {
+  const had = chats.pins.find((p) => p.conversation === conversation && Math.abs(p.t - t) < 0.5);
+  const r = await control(had ? { type: 'unpin', id: had.id } : { type: 'pin', conversation, t, text: String(text).slice(0, 600) }, had ? 'Unpinned' : 'Pinned');
+  if (r && Array.isArray(r.items)) { chats.pins = r.items; renderChatList(); markPinned(); }
+}
+
+function dayGroup(ms) {
+  const d = new Date(ms);
+  const start = new Date(); start.setHours(0, 0, 0, 0);
+  if (ms >= start.getTime()) return 'Today';
+  if (ms >= start.getTime() - 86400e3) return 'Yesterday';
+  if (ms >= start.getTime() - 6 * 86400e3) return 'This week';
+  return d.getFullYear() === new Date().getFullYear() ? 'Earlier' : String(d.getFullYear());
+}
+
+function mark(text, q) {                          // the search words, highlighted
+  const t = esc(text);
+  if (!q) return t;
+  const re = new RegExp(`(${q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').split(/\s+/).filter(Boolean).join('|')})`, 'gi');
+  return t.replace(re, '<mark>$1</mark>');
+}
+
+function renderChatList() {
+  const q = chats.q.trim().toLowerCase();
+  const items = chats.list.filter((c) => !q || [c.title, c.preview, c.last].some((x) => String(x || '').toLowerCase().includes(q)));
+  const here = view === 'chats';
+  let html = '';
+  if (!q && chats.pins.length) {
+    html += `<div class="cday">Pinned</div>${chats.pins.map((p) => `<div class="prow" data-pconv="${esc(p.conversation)}">
+      <button class="popen" title="${esc(p.title || '')}">${ICON.pin}<span>${esc(p.text)}</span></button>
+      <button class="icon small" data-unpin="${esc(p.id)}" title="Unpin" aria-label="Unpin">${ICON.x}</button></div>`).join('')}`;
+  }
+  let last = '';
+  for (const c of items) {
+    const g = dayGroup(c.end * 1000);
+    if (g !== last) { html += `<div class="cday">${g}</div>`; last = g; }
+    html += `<button class="crow${here && chats.selected === c.id ? ' on' : ''}" data-id="${esc(c.id)}">
+      <div class="ct">${q ? mark(c.title || c.preview || 'Conversation', q) : esc(c.title || c.preview || 'Conversation')}</div>
+      <div class="cm">${(c.sources || []).map((x) => SRC_ICON[x] || '').join('')}<span>${esc(g === 'Today' || g === 'Yesterday' ? clock(c.end * 1000) : new Date(c.end * 1000).toLocaleDateString([], { day: 'numeric', month: 'short' }))}</span>${c.open ? '<span class="now">now</span>' : ''}</div></button>`;
+  }
+  // what was said inside conversations (from the server)
+  if (q && chats.found && chats.found.q === chats.q.trim()) {
+    const titled = new Set(items.map((c) => c.id));
+    const hits = chats.found.items.filter((h) => !titled.has(h.id));
+    if (hits.length) {
+      html += `<div class="cday">In messages</div>${hits.slice(0, 30).map((h) => `<button class="crow hit${here && chats.selected === h.id ? ' on' : ''}" data-id="${esc(h.id)}">
+        <div class="ct">${esc(h.title || 'Conversation')}</div><div class="csnip">${mark(h.snippet, q)}</div></button>`).join('')}`;
+    }
+  }
+  const searching = q.length >= 2 && !(chats.found && chats.found.q === chats.q.trim());
+  if (html && !connected()) html = `<p class="hint pad offnote">Offline: the chats from last time</p>${html}`;
+  $('#citems').innerHTML = html || `<p class="hint pad">${searching ? 'Searching…' : q ? 'No chats match.' : connected() ? 'No conversations yet.' : 'Not connected to Notch.'}</p>`;
+  $$('#citems [data-id]').forEach((b) => { b.onclick = () => { enterChats(); openChat(b.dataset.id); }; });
+  $$('#citems [data-pconv] .popen').forEach((b) => { b.onclick = () => { enterChats(); openChat(b.closest('[data-pconv]').dataset.pconv); }; });
+  $$('#citems [data-unpin]').forEach((b) => {
+    b.onclick = async () => { const r = await control({ type: 'unpin', id: b.dataset.unpin }); if (r && Array.isArray(r.items)) { chats.pins = r.items; renderChatList(); markPinned(); } };
+  });
+}
+let searchTimer = null;
+$('#csearch').addEventListener('input', (e) => {
+  chats.q = e.target.value;
+  renderChatList();
+  clearTimeout(searchTimer);
+  const q = chats.q.trim();
+  if (q.length < 2 || !connected()) return;
+  searchTimer = setTimeout(async () => {
+    const r = await notch.server({ type: 'conversations_search', q });
+    if (r && Array.isArray(r.items) && chats.q.trim() === q) { chats.found = { q, items: r.items }; renderChatList(); }
+  }, 260);
+});
+$('#csearch').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.target.value = ''; chats.q = ''; renderChatList(); } });
+$('#cnew').onclick = () => { enterChats(); newChat(); };
+
+function renderChatHead() {
+  const c = chats.conv;
+  const acts = c && chats.selected !== 'new' ? `<div class="cacts">
+      <button class="btn small quiet" id="cHand" title="Claude Code (or Codex) on this computer picks this conversation up and keeps going, as a background job">${ICON.brain}Continue in Claude Code</button>
+      <button class="icon small" id="cDel" title="Delete this chat" aria-label="Delete this chat"><svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg></button></div>` : '';
+  $('#chead').innerHTML = chats.selected === 'new' && !c ? '<div class="ctitle"><b>New chat</b></div>'
+    : c ? `<div class="ctitle"><b>${esc(c.title || c.preview || 'Conversation')}</b><span class="sub">${esc(new Date(c.start * 1000).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }))}${c.open ? ' · going on now' : ''}</span></div>${acts}` : '';
+  const hand = $('#cHand');
+  if (hand) {
+    hand.onclick = async () => {
+      hand.disabled = true;
+      toast('Handing it to Claude Code…');
+      const r = await control({ type: 'conversation_handoff', id: c.id });
+      hand.disabled = false;
+      if (r) toast(String(r.text || 'Started').slice(0, 140));
+    };
+  }
+  const del = $('#cDel');
+  if (del) {
+    del.onclick = () => {
+      showModal(`<h2>Delete this chat?</h2><p>“${esc(c.title || 'This conversation')}” is removed from Notch's history, on every device. This can't be undone.</p>
+        <div class="actions"><button class="btn" data-x>Cancel</button><button class="btn primary danger-fill" id="mDel">Delete</button></div>`);
+      $('#mDel').onclick = async () => {
+        closeModal();
+        const r = await control({ type: 'conversation_delete', id: c.id }, 'Deleted');
+        if (r) { chats.list = chats.list.filter((x) => x.id !== c.id); newChat(); loadConversations(); loadPins(); }
+      };
+    };
+  }
+}
+
+async function openChat(id) {
+  chats.selected = id;
+  renderChatList();
+  const r = await notch.conversation(id);
+  const c = r && r.conversation;
+  if (chats.selected !== id) return;
+  chats.conv = c || null;
+  $('#thread').innerHTML = '';
+  steps.clear();
+  renderChatHead();
+  if (!c) {
+    $('#thread').innerHTML = `<div class="empty"><p>${connected() ? 'Couldn\'t open this chat.' : 'Not connected to Notch, so this chat can\'t be opened right now.'}</p></div>`;
+    $('#dock').hidden = true;
+    return;
+  }
+  for (const m of (c && c.messages) || []) {
+    if (m.role === 'user') addYou(m.text, m.source === 'voice' ? 'Said out loud' : m.device || (m.source === 'computer' ? 'Typed on a computer' : 'Typed on the phone'), m.source);
+    else if (m.role === 'assistant') addNotch(m.text, { t: m.t });
+    else {
+      const el = document.createElement('div');
+      el.className = 'step ok';
+      el.innerHTML = `<span class="g">${ICON.ok}</span><div class="t">${esc(m.text)}</div>`;
+      place(el);
+    }
+  }
+  markPinned();
+  $('#scroll').scrollTop = $('#scroll').scrollHeight;
+  $('#dock').hidden = !(c && c.open);
+  if (c && c.open) input.focus();
+}
+
+function newChat() {
+  chats.selected = 'new';
+  chats.conv = null;
+  chats.newAt = Date.now();
+  $('#thread').innerHTML = '';
+  steps.clear();
+  renderChatHead();
+  $('#dock').hidden = false;
+  showEmpty();
+  renderChatList();
+  input.focus();
+}
+
+function selectDefaultChat() {
+  const cur = chats.list.find((c) => c.open);
+  if (cur) openChat(cur.id); else newChat();
+}
+
+// switch the main area to the chat pane (without picking a chat)
+function enterChats() {
+  if (view === 'chats') return;
+  view = 'chats';
+  for (const [k, sel] of Object.entries(VIEWS)) $(sel).hidden = k !== 'chats';
+  $$('#side [data-view]').forEach((b) => b.classList.remove('on'));
+}
+
+// the notch's expand button, or asking from Home: the conversation going on now (or a new one)
+async function openCurrentChat() {
+  enterChats();
+  await loadConversations();
+  const cur = chats.list.find((c) => c.open);
+  if (cur) await openChat(cur.id); else newChat();
+}
+
+// ---------------- Files ----------------
+
+const IMG = /\.(png|jpe?g|webp|gif|bmp|avif)$/i;
+const fileUrl = (p) => `file://${encodeURI(String(p).replace(/\\/g, '/')).replace(/#/g, '%23').replace(/\?/g, '%3F')}`;
+const extOf = (n) => (String(n).match(/\.([a-z0-9]{1,5})$/i) || [, 'file'])[1];
+function fileThumb(f) {
+  return `<button class="fthumb" draggable="true" data-path="${esc(f.path)}" title="${esc(f.name)}: click to open, drag anywhere">
+    ${IMG.test(f.name) ? `<img src="${esc(fileUrl(f.path))}" alt="">` : `<span class="ext">${esc(extOf(f.name))}</span>`}</button>`;
+}
+function bindThumbs(root) {
+  $$('[data-path]', root).forEach((el) => {
+    el.onclick = (e) => { if (!e.target.closest('[data-reveal]')) notch.openFile(el.dataset.path); };
+    el.ondragstart = (e) => { e.preventDefault(); notch.dragFiles([el.dataset.path]); };
+  });
+  $$('[data-reveal]', root).forEach((b) => { b.onclick = (e) => { e.stopPropagation(); notch.revealFile(b.dataset.reveal); }; });
+  $$('img', root).forEach((img) => img.addEventListener('error', () => { const s = document.createElement('span'); s.className = 'ext'; s.textContent = 'img'; img.replaceWith(s); }));
+}
+
+function dropActions(names) {
+  const all = (re) => names.every((n) => re.test(n));
+  if (all(/\.(png|jpe?g|webp|gif|bmp|heic|heif|avif|tiff?)$/i)) {
+    return [['resize:50', 'Half size'], ['resize:1080', '1080 px'], ['resize:2048', '2048 px'], ['to:jpg', 'JPG'], ['to:png', 'PNG'],
+      ['to:pdf', names.length > 1 ? 'One PDF' : 'PDF'], ['cutout', 'Remove background'], ['upscale', 'Upscale 2×']];
+  }
+  if (all(/\.pdf$/i)) return [['summary', 'Summarize'], ['to:jpg', 'Pages to JPG'], ['to:png', 'Pages to PNG']];
+  if (all(/\.(docx?|md|txt|log|html?|rtf|odt|epub)$/i)) return [['summary', 'Summarize'], ['to:pdf', 'To PDF'], ['to:docx', 'To Word']];
+  if (all(/\.(mp4|mov|m4v|webm|avi|mkv)$/i)) return [['to:mp4', 'MP4'], ['to:mp3', 'Audio only (MP3)'], ['to:gif', 'GIF']];
+  if (all(/\.(mp3|m4a|wav|aac|flac|ogg|aiff?)$/i)) return [['to:mp3', 'MP3'], ['to:m4a', 'M4A'], ['to:wav', 'WAV']];
+  return [];
+}
+
+let dropped = null;
+async function renderFiles() {
+  const list = await notch.files();
+  const box = $('#files');
+  box.innerHTML = `<h1 class="ptitle">Files</h1><p class="lead">What Notch made for you. Click to open, drag anywhere.</p>
+    <div class="fdrop" id="fdrop"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 19h14"/></svg>
+      <div><b>Drop files here</b><span>to resize, convert, remove backgrounds or summarize them</span></div></div>
+    <div id="factions"></div>
+    ${list.length ? `<div class="flist">${list.map((f) => `<div class="frow" draggable="true" data-path="${esc(f.path)}">
+      ${fileThumb(f)}<div class="grow"><b>${esc(f.name)}</b><small>${esc(f.summary || '')} · ${esc(f.dir)}</small></div>
+      <time>${esc(ago(f.at))}</time><button class="btn small quiet" data-reveal="${esc(f.path)}">${S.platform === 'darwin' ? 'Show in Finder' : 'Show in folder'}</button></div>`).join('')}</div>`
+    : '<p class="hint">Nothing yet. Ask Notch to convert or resize something, or drop files above.</p>'}`;
+  bindThumbs(box);
+  renderDropActions();
+  const zone = $('#fdrop');
+  zone.ondragover = (e) => { e.preventDefault(); zone.classList.add('over'); };
+  zone.ondragleave = () => zone.classList.remove('over');
+  zone.ondrop = (e) => {
+    e.preventDefault();
+    zone.classList.remove('over');
+    const paths = [...(e.dataTransfer.files || [])].map((f) => notch.pathFor(f)).filter(Boolean);
+    if (paths.length) { dropped = paths; renderDropActions(); }
+  };
+}
+function renderDropActions() {
+  const box = $('#factions');
+  if (!box) return;
+  if (!dropped) { box.innerHTML = ''; return; }
+  const names = dropped.map((p) => p.split(/[\\/]/).pop());
+  const acts = dropActions(names);
+  box.innerHTML = `<div class="group factions"><div class="row"><div class="grow"><b>${esc(names.length === 1 ? names[0] : `${names.length} files`)}</b></div><button class="btn small quiet" id="fclear">Clear</button></div>
+    <div class="row stack"><div class="chips left">${acts.map(([a, l]) => `<button class="chip" data-act="${a}">${esc(l)}</button>`).join('')}</div>
+    <form id="fask" class="hask small"><input id="faskIn" placeholder="Or tell Notch what to do with ${names.length === 1 ? 'it' : 'them'}…" autocomplete="off"></form></div></div>`;
+  $('#fclear').onclick = () => { dropped = null; renderDropActions(); };
+  $$('#factions [data-act]').forEach((b) => {
+    b.onclick = async () => {
+      const paths = dropped;
+      dropped = null;
+      renderDropActions();
+      toast('Working on it…');
+      const r = await notch.dropAction(b.dataset.act, paths);
+      if (r && r.ok === false) toast(String(r.output || 'That didn\'t work').slice(0, 140));
+      renderFiles();
+    };
+  });
+  $('#fask').onsubmit = async (e) => {
+    e.preventDefault();
+    const text = $('#faskIn').value.trim();
+    if (!text) return;
+    const paths = dropped;
+    dropped = null;
+    renderDropActions();
+    toast('Asked Notch');
+    await notch.dropAction('ask', paths, text);
+  };
+}
+
+// ---------------- Automations ----------------
+
+const autos = { items: [], loaded: false };
+const DAYS = [['daily', 'Every day', [1, 2, 3, 4, 5, 6, 7]], ['weekdays', 'Weekdays', [1, 2, 3, 4, 5]], ['weekends', 'Weekends', [6, 7]],
+  ...['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].map((d, i) => [String(i + 1), `${d}s`, [i + 1]])];
+
+async function loadAutomations() {
+  const r = connected() ? await notch.server({ type: 'automations' }) : null;
+  if (r && Array.isArray(r.items)) autos.items = r.items;
+  autos.loaded = true;
+  drawSchedules();
+}
+
+function drawSchedules() {
+  const box = $('#schedBox');
+  if (!box) return;
+  if (box.contains(document.activeElement) && document.activeElement.tagName !== 'BUTTON') return;   // filling in the form
+  const routines = S.settings.routines || [];
+  const list = autos.items.map((a) => row(esc(a.title), a.last_run ? `Last ran ${esc(ago(a.last_run * 1000))}` : a.kind === 'trigger' ? 'Runs when it happens' : 'Hasn\'t run yet',
+    `<label class="switch"><input type="checkbox" data-aen="${esc(a.id)}" ${a.enabled ? 'checked' : ''}><span></span></label>
+     <button class="btn small" data-arun="${esc(a.id)}">Run now</button><button class="btn danger small" data-adel="${esc(a.id)}">Delete</button>`)).join('')
+    || row(`<span class="sub">${!connected() ? 'Connect to Notch to see them.' : autos.loaded ? 'None yet. Add one below, or just tell Notch: “every weekday at 9:30, start work”.' : 'Loading…'}</span>`, '');
+  box.innerHTML = `<div class="group-title">Schedules &amp; triggers</div><p class="hint">They run on Notch, so they work even when this window is closed.</p>
+    <div class="group">${list}</div>
+    <div class="group"><div class="row stack">
+      <div class="fline"><select id="aKind"><option value="schedule">At a time</option><option value="trigger">When something happens</option></select>
+        <span class="fline" id="aWhen"><select id="aDays">${DAYS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>at<input type="time" id="aTime" value="09:00"></span>
+        <span class="fline" id="aOn" hidden>when<select id="aEvent"><option value="print_finished">a print finishes</option><option value="print_error">a printer has a problem</option><option value="whatsapp">a WhatsApp message comes</option></select><input id="aMatch" placeholder="from… (optional)" style="width:140px"></span></div>
+      <div class="fline">then<select id="aDo">${routines.length ? '<option value="routine">run a routine</option>' : ''}<option value="open">open</option><option value="say">have Notch say</option><option value="ask">ask Notch</option></select>
+        <select id="aRoutine">${routines.map((r) => `<option>${esc(r.name)}</option>`).join('')}</select><input id="aText" class="wide" placeholder="Bambu Studio, a website, a file…" hidden></div>
+      <div class="fline end"><button class="btn primary" id="aAdd">Add</button></div></div></div>`;
+  const sync = () => {
+    const trig = $('#aKind').value === 'trigger';
+    $('#aWhen').hidden = trig;
+    $('#aOn').hidden = !trig;
+    $('#aMatch').hidden = $('#aEvent').value === 'print_error' && false;
+    const d = $('#aDo').value;
+    $('#aRoutine').hidden = d !== 'routine';
+    $('#aText').hidden = d === 'routine';
+    $('#aText').placeholder = { open: 'Bambu Studio, a website, a file…', say: 'Time to stretch!', ask: 'What\'s on my calendar today?' }[d] || '';
+  };
+  ['aKind', 'aDo', 'aEvent'].forEach((id) => { $(`#${id}`).onchange = sync; });
+  sync();
+  $('#aAdd').onclick = async () => {
+    const kind = $('#aKind').value;
+    const d = $('#aDo').value;
+    const text = $('#aText').value.trim();
+    if (d !== 'routine' && !text) { toast(d === 'open' ? 'What should it open?' : 'What should it say?'); return; }
+    const action = d === 'routine' ? { type: 'routine', name: $('#aRoutine').value, computer: S.settings.label }
+      : d === 'open' ? { type: 'open', target: text, computer: S.settings.label } : { type: d, text };
+    const item = kind === 'schedule'
+      ? { kind, when: { days: (DAYS.find((x) => x[0] === $('#aDays').value) || DAYS[0])[2], time: $('#aTime').value || '09:00' }, action }
+      : { kind, on: $('#aEvent').value, ...($('#aMatch').value.trim() ? { match: $('#aMatch').value.trim() } : {}), action };
+    const r = await control({ type: 'automation_save', item }, 'Added');
+    if (r && Array.isArray(r.items)) { autos.items = r.items; $('#aAdd').blur(); drawSchedules(); }
+  };
+  $$('[data-aen]', box).forEach((c) => {
+    c.onchange = async () => {
+      const a = autos.items.find((x) => x.id === c.dataset.aen);
+      const r = await control({ type: 'automation_save', item: { ...a, enabled: c.checked } }, c.checked ? 'On' : 'Off');
+      if (r && Array.isArray(r.items)) autos.items = r.items;
+    };
+  });
+  $$('[data-arun]', box).forEach((b) => {
+    b.onclick = async () => { b.disabled = true; const r = await control({ type: 'automation_run', id: b.dataset.arun }); b.disabled = false; if (r) toast(String(r.text || 'Done').slice(0, 140)); };
+  });
+  $$('[data-adel]', box).forEach((b) => {
+    b.onclick = async () => { const r = await control({ type: 'automation_delete', id: b.dataset.adel }, 'Deleted'); if (r && Array.isArray(r.items)) { autos.items = r.items; drawSchedules(); } };
+  });
+}
+
+function renderAutomations() {
+  $('#auto').innerHTML = `<h1>Automations</h1><p class="lead">Things Notch does on a schedule or when something happens, routines you start by voice, and rules for new files.</p><div id="schedBox"></div>`
+    + RENDER.routines().replace('<h1>Routines</h1>', '<div class="group-title gap">Routines</div>').replace('<p class="lead">', '<p class="hint">')
+    + RENDER.watch().replace('<h1>Watched folders</h1>', '<div class="group-title gap">Watched folders</div>').replace('<p class="lead">', '<p class="hint">');
+  drawSchedules();
+  loadAutomations();
+  bindRoutines();
+  bindWatch();
+}
+
+(async function start() {
+  S = await notch.state();
+  document.body.classList.add(`platform-${S.platform}`);
+  setSide(store.get('notchSideOff', '0') === '1', false);
+  renderAll();
+  show('home');
+  notch.onStatus((st) => { S.status = st; renderStatus(); if (view === 'home') renderHomeStatus(); });
+  notch.onVolume((v) => { S.volume = v; drawVolume(); });
+  notch.onActivity(onActivity);
+  notch.onApprovals((list) => { S.approvals = list; renderApprovals(list); });
+  notch.onState((st) => {
+    S = st;
+    applyTheme();
+    renderStatus();
+    if (!$('#settings').hidden && !$('#scontent').contains(document.activeElement)) renderSettings();
+    if (view === 'auto' && !$('#auto').contains(document.activeElement)) renderAutomations();
+  });
+  notch.onTranscript((text) => { setThinking(false); addYou(text, 'Voice'); setThinking(true); });
+  notch.onAlert((a) => { home.alerts = [a, ...home.alerts.filter((x) => x.id !== a.id)].slice(0, 100); if (view === 'home') renderHome(); else markUnread(); });
+  notch.onConversationsChanged(() => { loadConversations(); if (view === 'home') renderHome(); });
+  notch.onAlertUpdate((a) => { if (!a) return; home.alerts = home.alerts.map((x) => (x.id === a.id ? a : x)); if (view === 'home') drawAlerts(); });
+  notch.onPinsChanged(() => loadPins());
+  waState = await notch.whatsapp();
+  notch.onWhatsapp((w) => { waState = w; if (view === 'settings' && section === 'whatsapp' && !$('#scontent').contains(document.activeElement)) renderSettings(); });
+  notch.onAutomationsChanged(() => { if (view === 'auto') loadAutomations(); if (view === 'home') renderHome(); });
+  const robotOrQuiet = () => {
+    if (view === 'home') { renderHomeStatus(); drawQuick(); }
+    if (view === 'settings' && ['general', 'alerts'].includes(section) && !$('#scontent').contains(document.activeElement)) renderSettings();
+  };
+  notch.onQuiet((q) => { S.status.quiet = q; robotOrQuiet(); });
+  notch.onRobot((r) => { S.status.robot = r; robotOrQuiet(); });
+  notch.onMeeting((m) => { S.meeting = m; if (view === 'home') drawQuick(); if (m && m.stage === 'done' && view === 'files') renderFiles(); });
+  notch.onTrackingChanged(() => { if (view === 'home') renderHome(); });
+  notch.onFilesChanged(() => { if (view === 'files') renderFiles(); if (view === 'home') renderHome(); });
+  notch.onNav((n) => { if (n && n.view === 'chats') openCurrentChat(); else if (n && n.view) show(n.view); });
+})();

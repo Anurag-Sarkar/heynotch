@@ -1,0 +1,12 @@
+fastapi
+uvicorn[standard]
+httpx
+anthropic
+python-dotenv
+websockets
+sarvamai
+mcp
+onnxruntime
+numpy
+pyrnnoise
+requests

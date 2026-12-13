@@ -1,0 +1,75 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>PDF text</title>
+<!-- Hidden helper page for read_file: the text of PDF pages, or pages as JPEG images (scanned PDFs, drawings),
+     with pdf.js. Mac and Windows. Driven from src/tools/read.js through executeJavaScript. -->
+<script type="module">
+  import * as pdfjs from '../../node_modules/pdfjs-dist/build/pdf.mjs';
+
+  const lib = (p) => new URL(`../../node_modules/pdfjs-dist/${p}`, location.href).href;
+  pdfjs.GlobalWorkerOptions.workerSrc = lib('build/pdf.worker.mjs');
+  let doc = null;
+
+  window.pdfOpen = async (b64) => {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    try {
+      doc = await pdfjs.getDocument({
+        data: bytes, isEvalSupported: false, cMapUrl: lib('cmaps/'), cMapPacked: true,
+        standardFontDataUrl: lib('standard_fonts/'), wasmUrl: lib('wasm/'),
+      }).promise;
+    } catch (e) {
+      return { error: e && e.name === 'PasswordException' ? 'password' : String((e && e.message) || e) };
+    }
+    let title = '';
+    try { title = ((await doc.getMetadata()).info || {}).Title || ''; } catch { /* no metadata */ }
+    return { pages: doc.numPages, title };
+  };
+
+  // Text of the given pages, in order; stops once maxChars is reached
+  window.pdfText = async (nums, maxChars) => {
+    const out = [];
+    let total = 0;
+    for (const n of nums) {
+      const page = await doc.getPage(n);
+      const content = await page.getTextContent();
+      let text = '';
+      let lastY = null;
+      for (const item of content.items) {
+        if (typeof item.str !== 'string') continue;
+        const y = item.transform ? item.transform[5] : null;
+        if (lastY !== null && y !== null && Math.abs(y - lastY) > 2 && !text.endsWith('\n')) text += '\n';
+        text += item.str;
+        if (item.hasEOL) text += '\n';
+        lastY = y;
+      }
+      page.cleanup();
+      out.push({ n, text });
+      total += text.length;
+      if (total >= maxChars) break;
+    }
+    return out;
+  };
+
+  // Pages as JPEG (base64), sized for the AI's vision: long side <= maxSide, area <= maxArea
+  window.pdfRender = async (nums, maxSide, maxArea) => {
+    const out = [];
+    for (const n of nums) {
+      const page = await doc.getPage(n);
+      const base = page.getViewport({ scale: 1 });
+      const scale = Math.min(maxSide / Math.max(base.width, base.height), Math.sqrt(maxArea / (base.width * base.height)), 4);
+      const viewport = page.getViewport({ scale });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.floor(viewport.width);
+      canvas.height = Math.floor(viewport.height);
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvas, canvasContext: ctx, viewport }).promise;
+      out.push({ n, width: canvas.width, height: canvas.height, data: canvas.toDataURL('image/jpeg', 0.8).split(',')[1] });
+      page.cleanup();
+    }
+    return out;
+  };
+
+  window.pdfReady = true;
+</script>

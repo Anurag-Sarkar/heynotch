@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data: file:; media-src 'self' mediastream: blob:">
+  <title>Notch</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="bar">
+    <div class="bar-left">
+      <button class="icon small sidetoggle" id="sideToggle" title="Hide the sidebar" aria-label="Hide the sidebar"><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M9.5 5v14"/></svg></button>
+      <span class="mark sm" aria-hidden="true"><i></i><i></i></span>
+      <span class="title">Notch</span>
+      <span class="dot" id="dot" title=""></span>
+      <span class="state" id="stateText"></span>
+    </div>
+    <div class="bar-right"></div>
+  </header>
+
+  <div class="shell">
+    <nav class="side" id="side" aria-label="Sections">
+      <button data-view="home" class="on"><svg viewBox="0 0 24 24"><path d="M4 11.5L12 5l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5h-5v5H5a1 1 0 0 1-1-1z"/></svg><span>Home</span><i class="badge" id="homeBadge" hidden></i></button>
+      <button data-view="files"><svg viewBox="0 0 24 24"><path d="M6 3.5h8l4 4V20a.5.5 0 0 1-.5.5h-11A.5.5 0 0 1 6 20z"/><path d="M14 3.5V8h4"/></svg><span>Files</span></button>
+      <button data-view="auto"><svg viewBox="0 0 24 24"><path d="M13 3L5 13.5h6L10 21l8-10.5h-6z"/></svg><span>Automations</span></button>
+      <div class="shead"><span>Chats</span>
+        <button class="icon small" id="cnew" title="New chat" aria-label="New chat"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button></div>
+      <input id="csearch" type="search" placeholder="Search chats and messages" autocomplete="off">
+      <div class="citems" id="citems"></div>
+      <button data-view="settings"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg><span>Settings</span></button>
+    </nav>
+
+    <main class="view" id="v-home"><div class="scroll"><div class="home" id="home"></div></div></main>
+
+    <main class="view chats" id="v-chats" hidden>
+      <section class="cpane" id="chat">
+        <div class="chead" id="chead"></div>
+        <div class="scroll" id="scroll"><div class="thread" id="thread"></div></div>
+        <div class="dock" id="dock">
+          <form class="composer" id="composer">
+            <textarea id="input" rows="1" placeholder="Message Notch" autocomplete="off"></textarea>
+            <button type="button" class="mic" id="mic" title="Talk to Notch (click to start, click again to send)" aria-label="Talk">
+              <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
+            </button>
+            <button type="submit" class="send" id="send" aria-label="Send" disabled>
+              <svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+            </button>
+          </form>
+          <div class="foot" id="foot"></div>
+        </div>
+      </section>
+    </main>
+
+    <main class="view" id="v-files" hidden><div class="scroll"><div class="files" id="files"></div></div></main>
+    <main class="view" id="v-auto" hidden><div class="scontent"><div class="sinner" id="auto"></div></div></main>
+
+    <section class="settings view" id="settings" hidden>
+      <nav class="snav" id="snav"></nav>
+      <div class="scontent"><div class="sinner" id="scontent"></div></div>
+    </section>
+  </div>
+
+  <div class="modal" id="modal" hidden><div class="modal-card" id="modalCard"></div></div>
+  <div class="toast" id="toast"></div>
+  <script src="app.js"></script>
+</body>
+</html>
