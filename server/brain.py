@@ -696,6 +696,18 @@ async def _reply(text: str, on_ack=None, on_text=None, on_emotion=None, follow_u
     return split_emotion(raw)
 
 
+def spoke_up(text: str, emotion: str, kind: str):
+    """Notch said something on its own (farm update, reminder, timer, finished job). Put it in the conversation, so
+    "what did you say?" / "say that again" gets THIS, not his own last question. Stored as a pair (a system note in
+    his place, then Notch's words) so the history keeps alternating him / Notch."""
+    if not text:
+        return
+    history.append({"role": "user", "content": f"(system: {config.USER_NAME} didn't say anything; you spoke up on "
+                                                f"your own: {kind})"})
+    history.append({"role": "assistant", "content": f"[{emotion or 'neutral'}] {text}"})
+    memory.save_history(history)
+
+
 async def job_done(job_id: int, task: str, ok: bool, output: str):
     """A Claude job finished: turn its report into a short spoken update."""
     msg = await claude.messages.create(
@@ -706,8 +718,7 @@ async def job_done(job_id: int, task: str, ok: bool, output: str):
     )
     activity.track_background(getattr(msg, "usage", None), f"report on Claude job #{job_id}")
     emotion, text = split_emotion("".join(b.text for b in msg.content if b.type == "text"))
-    history.append({"role": "assistant", "content": f"[{emotion}] (Claude job #{job_id} finished) {text}"})
-    memory.save_history(history)
+    spoke_up(text, emotion, f"Claude job #{job_id} finished")
     await hub.notify(text, emotion if ok else "sad")
     asyncio.create_task(memory.review(claude, config.HAIKU_MODEL,
                                       f"Claude finished a job.\nJob: {task}\nResult: {output[:2000]}"))

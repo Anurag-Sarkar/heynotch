@@ -353,6 +353,7 @@ async def announce(fact: str, kind: str = "update"):
         await hub.notify(fact, "happy", kind="notify")          # logged only
         return
     emotion, text = await brain.phrase(fact, kind)
+    brain.spoke_up(text, emotion, kind)                         # so "what did you say?" repeats this
     await hub.notify(text, emotion, kind="notify", urgent=urgent)
 
 
