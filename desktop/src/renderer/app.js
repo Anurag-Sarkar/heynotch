@@ -309,6 +309,41 @@ function drawVolume() {
   box.querySelectorAll('[data-vlevel]').forEach((b) => { b.onclick = () => notch.setVolume({ level: Number(b.dataset.vlevel) }); });
 }
 
+// ---------------- the connection (Settings > Phone & pairing) ----------------
+// Once this computer is connected, pairing is done: it just says where it's connected. The address / code form is
+// only for the first time, or moving to another server ("Connect to a different server…").
+let showConnect = false;
+function connectGroup() {
+  const st = S.status || {};
+  const connected = st.state === 'connected';
+  const url = S.settings.serverUrl || 'http://localhost:8765';
+  const devicesPage = `${url.replace(/\/+$/, '')}/devices`;
+  const status = connected ? 'Connected' : (st.error || st.state || 'Not connected');
+  const nameRows = [
+    row('This computer\'s name', 'How Notch and your other devices see it.', txt('label')),
+  ];
+  const form = [
+    row('Server address', 'Where your Notch server runs: http://&lt;its home IP&gt;:8765 at home, or your website (https://…) from anywhere.', txt('serverUrl', 'http://localhost:8765')),
+    `<div class="row stack"><div>Pair with a code<div class="sub">Only needed once per computer. Open the server's Devices page (<code>${esc(devicesPage)}</code>, it asks for the admin PIN), click <b>Make a pairing code</b>, then type the address and the code it shows here.</div></div>
+      <div style="display:flex;gap:8px"><input type="text" id="rAddr" class="wide" placeholder="https://notch.example.com" value="${esc(url)}"><input type="text" id="rCode" placeholder="CODE" style="width:110px;text-transform:uppercase"><button class="btn" id="rGo">Connect</button></div></div>`,
+    row('Tool prefix', `Notch sees tools as <code>${esc(S.settings.device || 'desktop')}__open_app</code>.`, txt('device', 'desktop')),
+    row('Shared token', 'Only if the server uses DESKTOP_TOKEN. Pairing fills this in by itself.', txt('token', '', 'password')),
+  ];
+  if (connected && !showConnect) {
+    return group('Connected to Notch', [
+      row('Server', `<code>${esc(url)}</code><br>Paired: nothing more to do. Your phone pairs with the button above.`,
+        '<button class="btn" id="sReconnect">Reconnect</button>'),
+      ...nameRows,
+      row('Moving to another server?', 'Only if your Notch server moved (a new address or your website).', '<button class="btn" id="sChange">Connect to a different server…</button>'),
+    ]);
+  }
+  return group(connected ? 'Connect to a different server' : 'Connect this computer to Notch', [
+    row('Connection', esc(status), `${connected ? '<button class="btn" id="sChangeDone">Cancel</button> ' : ''}<button class="btn" id="sReconnect">Reconnect</button>`),
+    ...form,
+    ...nameRows,
+  ]);
+}
+
 // ---------------- pairing ----------------
 
 let pairPoll = null;
@@ -428,15 +463,7 @@ const RENDER = {
   pairing: () => `<h1>Phone &amp; pairing</h1><p class="lead">Pair the Notch app on your iPhone, or connect this computer to Notch on your website.</p>
     ${group('', [row('Pair your phone', 'Shows a code to scan with the Notch app.', '<button class="btn primary" id="sPair">Pair</button>')])}
     <div class="group-title">Paired devices</div><div class="group" id="sDevices"><div class="row"><div class="grow sub">Loading…</div></div></div>
-    ${group('Connect to a Notch server', [
-    row('Server address', 'This laptop while testing, your website later.', txt('serverUrl', 'http://localhost:8765')),
-    `<div class="row stack"><div>Pair with a code<div class="sub">Get a code from the server's Devices page (…/devices), then connect.</div></div>
-      <div style="display:flex;gap:8px"><input type="text" id="rAddr" class="wide" placeholder="https://notch.example.com"><input type="text" id="rCode" placeholder="CODE" style="width:110px;text-transform:uppercase"><button class="btn" id="rGo">Connect</button></div></div>`,
-    row('This computer\'s name', '', txt('label')),
-    row('Tool prefix', `Notch sees tools as <code>${esc(S.settings.device || 'desktop')}__open_app</code>.`, txt('device', 'desktop')),
-    row('Shared token', 'Only if the server uses DESKTOP_TOKEN.', txt('token', '', 'password')),
-    row('Connection', esc(S.status.state === 'connected' ? 'Connected' : (S.status.error || S.status.state)), '<button class="btn" id="sReconnect">Reconnect</button>'),
-  ])}`,
+    ${connectGroup()}`,
   abilities: () => {
     const groups = {};
     S.catalog.forEach((t) => { (groups[t.category] = groups[t.category] || []).push(t); });
@@ -566,12 +593,14 @@ function bindSettings() {
   const on = (id, fn) => { const el = $(`#${id}`, root); if (el) el.onclick = fn; };
   on('sPair', openPairing);
   on('sReconnect', async () => { S = await notch.reconnect(); renderStatus(); });
+  on('sChange', () => { showConnect = true; renderSettings(); });
+  on('sChangeDone', () => { showConnect = false; renderSettings(); });
   on('sLogs', () => notch.openLogs());
   on('sUndo', async () => { toast(await notch.undo()); });
   on('rGo', async () => {
     const r = await notch.redeem($('#rAddr').value, $('#rCode').value);
     toast(r.error || 'Connected');
-    if (!r.error) { S = await notch.state(); renderSettings(); }
+    if (!r.error) { showConnect = false; S = await notch.state(); renderSettings(); }
   });
   on('sRestart', () => {
     showModal(`<h2>Restart the robot?</h2><p>It'll be back in about 20 seconds.</p><div class="actions"><button class="btn" data-x>Cancel</button><button class="btn primary" id="mRestart">Restart</button></div>`);
