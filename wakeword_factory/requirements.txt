@@ -1,0 +1,5 @@
+# extra packages for the wake-word factory (on top of the server's requirements)
+piper-tts>=1.2
+scipy
+torch
+torchaudio

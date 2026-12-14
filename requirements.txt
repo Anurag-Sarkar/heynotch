@@ -10,3 +10,6 @@ onnxruntime
 numpy
 pyrnnoise
 requests
+# optional: the wake-word double-check (WAKE_CHECK, server/wakecheck.py) needs these two (CPU builds are enough):
+# torch
+# torchaudio

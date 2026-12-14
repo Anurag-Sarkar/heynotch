@@ -255,6 +255,9 @@ VOICE_ID_AUTO_MEDIUM = _f("VOICE_ID_AUTO_MEDIUM", "0.6")   # this sure: waits fo
 TURN_MAX_S = _f("TURN_MAX_S", "15")                # one sentence can't be longer than this (s)
 FOLLOW_UPS = _b("FOLLOW_UPS", "1")   # 0 = "busy room mode": every request needs "Hey Notch" (except answering its question)
 LIVE_QUESTION_S = _f("LIVE_QUESTION_S", "8")  # ...but this long when Notch just asked you something ("Send it?")      # after Notch answers: chat ends if you don't continue within this
+WAKE_CHECK = _b("WAKE_CHECK", "1")     # server double-checks the 1.5 s before the wake with a bigger model (needs
+                                       # data/models/wakecheck.pt from wakeword_factory/train_check.py + preroll on)
+WAKE_CHECK_THRESHOLD = _f("WAKE_CHECK_THRESHOLD", "0")   # 0 = the threshold the trainer picked
 WAKE_VERIFY = _f("WAKE_VERIFY", "0")   # 1 = after "Hey Notch", check the words really contain it (off: the chip decides alone)
 FOLLOW_LEVEL_DB = _f("FOLLOW_LEVEL_DB", "12")  # follow-ups this much quieter than your first sentence = TV / far away: ignored (0 = off)
 FOLLOW_MAX_S = _f("FOLLOW_MAX_S", "15")        # a follow-up talking non-stop longer than this = TV: chat ends

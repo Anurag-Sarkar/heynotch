@@ -42,6 +42,7 @@ import wakelog
 import wakeword_samples
 import farmwatch
 import voiceid
+import wakecheck
 import reminders
 import whatsapp_bridge
 import panel
@@ -103,6 +104,8 @@ async def warm_up():
     asyncio.create_task(farmwatch.run())
     if voiceid.enrolled() and config.VOICE_ID != "off":
         asyncio.create_task(asyncio.to_thread(voiceid.load))     # voice fingerprint model, ready before you talk
+    if wakecheck.ready():
+        asyncio.create_task(asyncio.to_thread(wakecheck.load))   # wake-word double-check, ready before the first wake
     asyncio.create_task(reminders.run(_due))                 # timers / reminders (say it, then ring)
     asyncio.create_task(watches.run())
     asyncio.create_task(automations.loop())                  # schedules: "every weekday at 9:30 start work"                       # WhatsApp messages -> alerts (and chats he asked to watch)
@@ -676,6 +679,7 @@ async def robot_session(ws: WebSocket, serial: str = ""):
     live_ref = None
     vid_check, vid_bad, vid_next = None, 0, 0.0    # voice ID while a sentence is still going
     live_pre = True
+    wc_buf, wc_task, wc_clip = None, None, b""   # wake-word double-check on the preroll (wakecheck.py)
     live_turn = None      # the latest of them (to join it with the next piece if you paused mid-sentence)
     ignore_end = False    # the device's "end" after the server itself stopped a session
     # The chip may still think it's mid-chat from before (e.g. the server was restarted while it was
@@ -708,6 +712,28 @@ async def robot_session(ws: WebSocket, serial: str = ""):
                         await ws.send_json({"type": "stop", "text": "conversation ended"})
                         live, ignore_end = None, True
                         continue
+                    if wc_buf is not None:                 # collecting the preroll for the wake double-check
+                        wc_buf += msg["bytes"]
+                        if len(wc_buf) >= wakecheck.CLIP_BYTES:
+                            wc_clip = bytes(wc_buf[:wakecheck.CLIP_BYTES])
+                            wc_task = asyncio.ensure_future(asyncio.to_thread(wakecheck.score, wc_clip))
+                            wc_buf = None
+                    if wc_task is not None and wc_task.done():
+                        s_ = None if wc_task.exception() else wc_task.result()
+                        wc_task = None
+                        if s_ is not None and s_ < wakecheck.threshold():
+                            print(f'wake check: not "Hey Notch" ({s_:.2f} < {wakecheck.threshold():.2f}) - back to waiting')
+                            activity.log("session", f"wake double-check said no ({s_:.2f}) - a false wake, chat ended")
+                            wakelog.note(verdict=f"double-check: not \"Hey Notch\" ({s_:.2f}), saved for review (Wake tab)")
+                            try:
+                                wakeword_samples.save_false_wake(wc_clip, heard="", score=s_)
+                            except Exception as e:
+                                print("false wake not saved:", repr(e))
+                            await ws.send_json({"type": "stop", "text": "conversation ended"})
+                            live, ignore_end = None, True
+                            continue
+                        if s_ is not None:
+                            print(f"wake check: ok ({s_:.2f})")
                     if (desktop_bridge.parked and live_started < desktop_bridge.parked_since and not hub.busy()
                             and not live.in_speech and not busy_thinking()):
                         # a job is waiting for him / working on the computer: stop transcribing the room. "Hey Notch"
@@ -884,6 +910,9 @@ async def robot_session(ws: WebSocket, serial: str = ""):
                 # preroll: the chip also sent the 1.5 s before the wake (so the first sentence starts with
                 # "Hey Notch"). Without it, listening starts after the beep and there's no wake word to strip.
                 live_pre = bool(event.get("preroll", True))
+                # double-check the wake word: the first 1.5 s that arrive are the preroll (what came before the beep)
+                wc_buf = bytearray() if (live_wake and live_pre and wakecheck.ready()) else None
+                wc_task, wc_clip = None, b""
                 live_started = live_last
                 if live_wake:
                     brain.warm_cache_now()              # cold after a break: warm Haiku's cache while he talks

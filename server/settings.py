@@ -73,6 +73,8 @@ FIELDS = {
     "wake_preroll":   ("WAKE_PREROLL", bool,   "Also keep what you said before the beep (talk in one go)", None),
     "chime":          ("WAKE_CHIME", bool,     "Beep when it hears \"Hey Notch\"", None),
     "echo_tail_ms":   ("ECHO_TAIL_MS", int,    "Mic stays deaf after Notch talks (ms, room echo)", None),
+    "wake_check":     ("WAKE_CHECK", bool,     "Double-check the wake word with the trained model (needs 'keep what you said before the beep')", None),
+    "wake_check_threshold": ("WAKE_CHECK_THRESHOLD", float, "Double-check strictness (0 = trainer's pick, 0.3 lenient - 0.9 strict)", None),
     "wake_verify":    ("WAKE_VERIFY", bool,    "Server double-checks \"Hey Notch\" is in the words", None),
     "farm_watch":     ("FARM_WATCH", bool,     "Announce print farm events", None),
     "whatsapp_alerts": ("WHATSAPP_ALERTS", bool, "WhatsApp direct messages show up as alerts in the apps", None),
@@ -92,7 +94,7 @@ GROUPS = {
     "Conversation": ["early_stt", "follow_ups", "turn_max_s", "live_first_s", "live_idle_s", "live_question_s", "live_end_ms", "join_within_s", "ack_quiet",
                      "follow_level_db", "follow_max_s"],
     "Wake word (on the chip)": ["wake_threshold", "wake_hits", "wake_sure", "wake_min_db", "wake_preroll", "chime",
-                                "echo_tail_ms", "wake_verify"],
+                                "echo_tail_ms", "wake_check", "wake_check_threshold", "wake_verify"],
     "Personality": ["personality", "personality_custom", "flavor", "expressive"],
     "Timers & reminders": ["timer_alarm", "reminder_alarm"],
     "Welcome & briefs": ["welcome_after_bye_min", "welcome_back_hours", "brief_time", "recap_time"],
@@ -106,7 +108,7 @@ GROUPS = {
 LIMITS = {"volume_db": (-12, 15), "speed": (0.5, 1.5), "live_first_s": (1, 15), "live_idle_s": (0, 30),
           "live_end_ms": (300, 2000), "noise_keep": (0, 0.5), "clarity_db": (0, 12), "temperature": (0.5, 2.0), "hpf_hz": (0, 400), "lpf_hz": (0, 8000), "gate": (0, 0.2),
           "join_within_s": (0, 10), "follow_max_s": (3, 60), "wake_threshold": (0.5, 0.99), "wake_hits": (1, 5),
-          "wake_sure": (0.9, 1.0), "wake_min_db": (-99, 0), "echo_tail_ms": (0, 1500), "follow_level_db": (0, 40), "farm_poll_s": (10, 600), "farm_gather_s": (0, 600), "farm_done_gap_s": (0, 3600), "farm_many": (1, 20), "live_question_s": (0, 30), "level_target_db": (-30, -6), "voice_id_threshold": (0.1, 0.9), "voice_id_auto_best": (0.6, 0.95), "voice_id_auto_medium": (0.4, 0.9), "turn_max_s": (5, 30), "fish_prebuffer_ms": (0, 2000)}
+          "wake_sure": (0.9, 1.0), "wake_min_db": (-99, 0), "echo_tail_ms": (0, 1500), "follow_level_db": (0, 40), "farm_poll_s": (10, 600), "farm_gather_s": (0, 600), "farm_done_gap_s": (0, 3600), "farm_many": (1, 20), "live_question_s": (0, 30), "level_target_db": (-30, -6), "voice_id_threshold": (0.1, 0.9), "voice_id_auto_best": (0.6, 0.95), "voice_id_auto_medium": (0.4, 0.9), "turn_max_s": (5, 30), "wake_check_threshold": (0, 0.99), "fish_prebuffer_ms": (0, 2000)}
 
 
 def _read() -> dict:
