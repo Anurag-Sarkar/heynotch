@@ -295,11 +295,15 @@ class ClaimBody(BaseModel):
 
 @router.post("/api/account/claim")
 async def claim(body: ClaimBody, request: Request):
-    acc = _session_account(request)
-    who = _who(request)
+    return claim_code(_session_account(request), body.code, _who(request))
+
+
+def claim_code(acc: dict, code: str, who: str) -> dict:
+    """The code on a robot's screen, typed in an app signed in to `acc`: adds the robot to the account (or lets a
+    reflashed robot of his back in). Raises HTTPException with what went wrong."""
     _limit("claim:" + acc["id"])
     _limit(who)
-    code = re.sub(r"\D", "", body.code)
+    code = re.sub(r"\D", "", str(code or ""))
     now = time.time()
     back = _rekey_by_code(acc, code)                 # a robot of his that came back with a new key (reflashed)
     if back is not None:
@@ -487,7 +491,7 @@ _rekeys: dict = {}              # serial -> {"code", "exp", "pub", "account", "d
 REKEY_WAIT_S = 1800             # how long a robot with a new key waits on the line for its owner
 
 
-async def _rekey_wait(ws: WebSocket, serial: str, pub: str, acc_id: str) -> bool:
+async def _rekey_wait(ws: WebSocket, serial: str, pub: str, acc_id, sold_to: str = "") -> bool:
     """A robot in an account came back with a new key and no ticket. Keep it on the line, show a code on its screen
     (and open its Bluetooth "add me" mode, see the firmware's "claim" message), and wait for its owner: the code typed
     in the app (claim(), signed in to the account it belongs to) or a ticket over Bluetooth. True = proven, key saved."""
@@ -501,7 +505,8 @@ async def _rekey_wait(ws: WebSocket, serial: str, pub: str, acc_id: str) -> bool
                 return True
             if not w or w["pub"] != pub or w["exp"] < time.time() + 30:
                 w = _rekeys[serial] = {"code": f"{secrets.randbelow(10 ** 6):06d}", "exp": time.time() + CLAIM_TTL,
-                                       "pub": pub, "account": acc_id, "done": False}
+                                       "pub": pub, "account": acc_id, "sold_to": str(sold_to or "").lower(),
+                                       "done": False}
                 await ws.send_json({"type": "claim", "code": w["code"], "serial": serial,
                                     "expires_in": int(w["exp"] - time.time())})
             try:
@@ -536,14 +541,18 @@ def _rekey_by_code(acc: dict, code: str):
     if not serial:
         return None
     w = _rekeys[serial]
-    if w["account"] != acc["id"]:
+    mine = (w["account"] == acc["id"]) if w["account"] else (acc["email"] == w.get("sold_to") or acc["id"] == owner_id())
+    if not mine:
         activity.log("warn", f"robot {serial}: its re-add code was typed by {acc['email']}, who doesn't own it - refused")
         raise HTTPException(403, "This Notch belongs to another account.")
     robots = _robots()
     r = next((x for x in robots if x["serial"] == serial), None)
-    if r is None or r.get("account") != acc["id"]:
-        raise HTTPException(409, "This Notch isn't in your account any more.")
+    if r is None or r.get("account") not in (None, "", acc["id"]) or r.get("status") == "blocked":
+        raise HTTPException(409, "This Notch isn't yours to add.")
     r["pubkey"], r["rekeyed_at"] = w["pub"], now
+    if not r.get("account"):                         # it had been unpaired: back into his account
+        r["account"], r["claimed_at"] = acc["id"], now
+        _claims.pop(serial, None)
     _save(ROBOTS_FILE, robots)
     w["done"] = True
     activity.log("session", f"robot {serial} came back with a new key (its flash was erased): accepted, "
@@ -611,14 +620,14 @@ async def robot_login(ws: WebSocket):
         activity.log("session", f"new robot {serial} is waiting to be activated (admin page: Robots)")
     elif not hmac.compare_digest(r["pubkey"], pub):
         if not _rekey(r, pub, m.get("ticket")):
-            if not r.get("account") or r.get("status") == "blocked":
+            if r.get("status") == "blocked" or not (r.get("account") or (r.get("status") == "sold" and r.get("sold_to"))):
                 _fail("robot:" + who)
                 activity.log("warn", f"robot sign-in refused: {serial} came with a different key (a clone?)")
                 await ws.close(code=4403)
                 return None
             # in an account: its flash was probably erased (reflashed). Its owner adds it again: the code on its
             # screen in the app, or Notch Desktop over Bluetooth (a ticket). Until then it gets nothing else.
-            if not await _rekey_wait(ws, serial, pub, r["account"]):
+            if not await _rekey_wait(ws, serial, pub, r.get("account"), r.get("sold_to", "")):
                 return None
             robots = _robots()
             r = next((x for x in robots if x["serial"] == serial), None)

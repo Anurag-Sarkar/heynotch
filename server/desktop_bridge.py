@@ -1161,7 +1161,7 @@ async def client_ws(ws: WebSocket):
                 await c.send({"type": "history", "messages": history(msg.get("limit") or 50)})
             elif kind == "pair_code":
                 await c.send({"type": "pair_code", **new_code()})
-            elif kind in ("robot_ticket", "robots", "robot_release"):   # robots in this account (accounts.py)
+            elif kind in ("robot_ticket", "robots", "robot_release", "robot_claim"):   # robots in this account (accounts.py)
                 import accounts
                 dev = next((d for d in _devices() if d["id"] == c.device_id), None) if c.device_id else None
                 acc = accounts.device_account(dev) if dev else accounts.owner_id()
@@ -1171,6 +1171,19 @@ async def client_ws(ws: WebSocket):
                                   **({"error": why} if why else {"ok": True})})
                 elif kind == "robots":
                     await c.send({"type": "robots", "robots": accounts.robots_of(acc)})
+                elif kind == "robot_claim":             # the code on a robot's screen, typed in the app
+                    from fastapi import HTTPException as _HE
+                    a = accounts.account(acc) if acc else None
+                    out = {}
+                    if not a:
+                        out["error"] = "Sign in to your Notch account first."
+                    else:
+                        try:
+                            accounts.claim_code(a, str(msg.get("code") or "")[:12], "app:" + (c.device_id or c.label))
+                            out["ok"] = True
+                        except _HE as e:
+                            out["error"] = str(e.detail)
+                    await c.send({"type": "robots", "robots": accounts.robots_of(acc), **out})
                 elif not acc:
                     await c.send({"type": "robot_ticket", "error": "Make your Notch account first (heynotch.in), then set up the robot."})
                 else:

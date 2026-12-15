@@ -837,8 +837,24 @@ function drawRobots(box, list) {
   box.innerHTML = list.map((r) => row(`${esc(r.name || 'Notch')} <span class="sub" style="display:inline">· ${esc(r.serial)}</span>`,
     r.online ? 'Online' : `Offline${r.last_seen ? ` · last seen ${new Date(r.last_seen * 1000).toLocaleDateString()}` : ''}`,
     `<button class="btn danger small" data-unpair="${esc(r.serial)}">Unpair</button>`)).join('')
-    || row('<span class="sub">No robot in your account yet. Use "Set up a new Notch" above.</span>', '');
+    || row('<span class="sub">No robot in your account yet. Use "Set up a new Notch" above, or its code below.</span>', '');
+  box.insertAdjacentHTML('beforeend', row('Add with the code on its screen', 'When your Notch shows "Add me in the app" and 6 digits (a new robot, or yours after a reflash).',
+    '<div class="ctl"><input type="text" id="rbCode" placeholder="6-digit code" inputmode="numeric" autocomplete="one-time-code" maxlength="9" style="width:140px;letter-spacing:.12em"><button class="btn primary" id="rbCodeGo">Add</button></div>'));
   $$('[data-unpair]', box).forEach((b) => { b.onclick = () => confirmUnpair(box, b.dataset.unpair); });
+  const inp = $('#rbCode', box);
+  const go = $('#rbCodeGo', box);
+  const add = async () => {
+    const code = inp.value.replace(/\D/g, '');
+    if (code.length !== 6) { toast('Type the 6 digits on your Notch\'s screen'); inp.focus(); return; }
+    go.disabled = true;
+    const r = await notch.server({ type: 'robot_claim', code });
+    go.disabled = false;
+    if (r && r.error) { toast(r.error); return; }
+    toast('Added: your Notch is connecting');
+    if (r && Array.isArray(r.robots)) { home.robots = r.robots; drawRobots(box, r.robots); } else loadRobotsInto(box);
+  };
+  go.onclick = add;
+  inp.onkeydown = (e) => { if (e.key === 'Enter') add(); };
 }
 
 async function loadRobotsInto(box) {
