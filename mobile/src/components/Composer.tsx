@@ -4,13 +4,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Animated, Easing, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { MAX_SECONDS, useRecorder } from '../native/recorder';
 import * as haptics from '../native/haptics';
+import { cancelVoice, startVoice, voiceChunk } from '../store/talk';
 import { stopSpeaking } from '../native/speech';
 import { nativeDriver, radius, sans, type as t, useTheme } from '../theme';
 import { Icon } from './Icon';
 
 type Props = {
   onSend: (text: string) => boolean;
-  onSendAudio: (base64: string) => boolean;
+  onSendAudio: (base64: string, liveId?: string | null) => boolean;
   connected: boolean;
   bottomInset: number;
   onError: (message: string) => void;
@@ -70,19 +71,29 @@ export function Composer({ onSend, onSendAudio, connected, bottomInset, onError,
     if (rec.error) onError(rec.error);
   }, [rec.error, onError]);
 
+  const live = useRef<string | null>(null); // the voice message streaming to Notch while he talks
+
   const finish = useCallback(async () => {
     setM('idle');
+    const id = live.current;
+    live.current = null;
     const r = await rec.stop();
-    if (!r) return;
+    if (!r) {
+      if (id) cancelVoice(id);
+      return;
+    }
     if (r.seconds < 0.5) {
+      if (id) cancelVoice(id);
       onError('Hold the mic a little longer, or tap it once to start talking.');
       return;
     }
-    onSendAudio(r.base64);
+    onSendAudio(r.base64, r.streamed ? id : null);
   }, [rec, onSendAudio, onError]);
 
   const cancel = useCallback(async () => {
     setM('idle');
+    if (live.current) cancelVoice(live.current);
+    live.current = null;
     await rec.cancel();
     haptics.tap();
   }, [rec]);
@@ -109,8 +120,12 @@ export function Composer({ onSend, onSendAudio, connected, bottomInset, onError,
     pressedAt.current = Date.now();
     released.current = fromClick;
     setM('starting');
-    const ok = await rec.start();
+    const id = startVoice();
+    live.current = id;
+    const ok = await rec.start(id ? (pcm) => voiceChunk(id, pcm) : undefined);
     if (!ok) {
+      if (id) cancelVoice(id);
+      live.current = null;
       setM('idle');
       return;
     }

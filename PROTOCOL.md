@@ -60,7 +60,7 @@ Server → client:
 | `error` | `error` | bad token etc., then close (4401) |
 | `ping` | `device_online, computers` | every 20 s; reply `{"type":"pong"}`. No message for 70 s = reconnect |
 | `answer` | `id, emotion, text, tools: [names]` or `id, error` | reply to `ask` / `ask_audio` |
-| `transcript` | `id, text` | `ask_audio`: what was heard, before the answer |
+| `transcript` | `id, text` or `id, error` | `ask_audio` / `voice_end`: what was heard, before the answer |
 | `activity` | `kind, time, text` | live feed: `heard`, `notch` (what Notch said, incl. briefs), `tool`, `error`, `claude`, `session` |
 | `history` | `messages: [{role: "user"|"assistant", text, emotion}]` | reply to `history` |
 | `pair_code` | `code, expires_in, urls, link` | reply to `pair_code` |
@@ -80,6 +80,10 @@ Client → server:
 |---|---|---|
 | `ask` | `id, text, speak?` | typed message; same brain and conversation as the robot. `speak: true` = the robot also says the answer |
 | `ask_audio` | `id, audio, format: "wav", speak?` | base64 WAV, 16 kHz mono 16-bit, ≤ 30 s. Server transcribes (same speech-to-text as the robot) |
+| `voice_start` | `id` | the mic button pressed: the server opens a live speech-to-text stream for this message |
+| `voice_chunk` | `id, pcm` | base64 16 kHz mono 16-bit PCM, sent while he talks (about every 100-250 ms) |
+| `voice_end` | `id, speak?` | he let go: replies like `ask_audio` (`transcript`, then `answer`). A `transcript` with `error` containing "got lost" means the server lost the stream: send the whole recording as `ask_audio` with the same id |
+| `voice_cancel` | `id` | the recording was cancelled |
 | `history` | `limit` | last N messages (default 50) |
 | `pair_code` | | make a pairing code (any paired device may) |
 | `devices` / `revoke` | `id` (the server also accepts `revoke: id`) | list / unpair devices |

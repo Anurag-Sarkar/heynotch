@@ -585,6 +585,96 @@ async def _ask(c: Client, msg: dict):
         await _answer(c, msg, text or "What's this?", images)
 
 
+_voice_msgs: dict = {}      # (client, message id) -> {"stream", "pcm", "at"}: voice messages streaming in (mic button)
+VOICE_MAX_BYTES = 30 * 32000
+
+
+def voice_start(c: Client, msg: dict):
+    """The mic button was pressed in an app: stream what it records to Soniox while he talks, so the text is ready
+    the moment he lets go (a whole clip sent at the end takes Soniox about half its length)."""
+    import stt_stream
+    key = (id(c), str(msg.get("id") or ""))
+    old = _voice_msgs.pop(key, None)
+    if old and old["stream"]:
+        asyncio.create_task(old["stream"].close())
+    for k in [k for k in _voice_msgs if k[0] == id(c)]:          # one at a time per app
+        v = _voice_msgs.pop(k)
+        if v["stream"]:
+            asyncio.create_task(v["stream"].close())
+    s = None
+    if config.STT_PROVIDER == "soniox" and config.SONIOX_API_KEY:
+        s = stt_stream.LiveStream(diarize=False, endpoints=False)
+        asyncio.create_task(s.open())
+    _voice_msgs[key] = {"stream": s, "pcm": bytearray(), "at": time.time()}
+
+
+def voice_chunk(c: Client, msg: dict):
+    v = _voice_msgs.get((id(c), str(msg.get("id") or "")))
+    if v is None:
+        return
+    try:
+        pcm = base64.b64decode(msg.get("pcm") or "", validate=False)
+    except ValueError:
+        return
+    pcm = pcm[:len(pcm) & ~1]
+    if len(v["pcm"]) + len(pcm) > VOICE_MAX_BYTES:
+        return
+    v["pcm"] += pcm
+    if v["stream"]:
+        v["stream"].feed(pcm)
+
+
+def voice_cancel(c: Client, msg: dict | None = None):
+    for k in [k for k in _voice_msgs if k[0] == id(c) and (msg is None or k[1] == str(msg.get("id") or ""))]:
+        v = _voice_msgs.pop(k)
+        if v["stream"]:
+            asyncio.create_task(v["stream"].close())
+
+
+async def voice_end(c: Client, msg: dict):
+    """He let go of the mic: the last words, then the same as a recorded voice message."""
+    import stt
+    from audio_dsp import pcm_to_wav
+    v = _voice_msgs.pop((id(c), str(msg.get("id") or "")), None)
+    if v is None:
+        await c.send({"type": "transcript", "id": msg.get("id"), "error": "That recording got lost. Try again?"})
+        return
+    pcm = bytes(v["pcm"])
+    t0 = time.perf_counter()
+    text, how = None, "live"
+    try:
+        if len(pcm) < 16000:                              # under half a second
+            if v["stream"]:
+                await v["stream"].close()
+            raise ValueError("That recording was too short.")
+        if v["stream"]:
+            text = await v["stream"].finish()
+            if text is None:
+                print(f"voice message: live text failed ({v['stream'].failed}) - sending the clip instead")
+        if text is None:
+            how = "clip"
+            text = await stt.get(config.STT_PROVIDER).transcribe(pcm_to_wav(pcm, config.SAMPLE_RATE),
+                                                                 config.STT_MODE, config.LANGUAGE)
+        text = (text or "").strip()
+    except Exception as e:
+        await c.send({"type": "answer", "id": msg.get("id"), "error": f"Couldn't hear that: {e}"})
+        await c.send({"type": "transcript", "id": msg.get("id"), "error": f"Couldn't hear that: {e}"})
+        return
+    ms = round((time.perf_counter() - t0) * 1000)
+    print(f"voice message ({len(pcm) / 32000:.1f}s, {how}): let go -> text ready {ms} ms")
+    activity.log("heard", f"{text}   (voice message from {c.label}, {len(pcm) / 32000:.1f}s, text ready {ms} ms "
+                          f"after you let go, {how})")
+    await _heard_message(c, msg, text)
+
+
+async def _heard_message(c: Client, msg: dict, text: str):
+    await c.send({"type": "transcript", "id": msg.get("id"), "text": text})
+    if not text:
+        await c.send({"type": "answer", "id": msg.get("id"), "error": "I didn't catch anything. Try again?"})
+        return
+    await _answer(c, msg, text)
+
+
 async def _ask_audio(c: Client, msg: dict):
     import stt
     try:
@@ -597,11 +687,7 @@ async def _ask_audio(c: Client, msg: dict):
     except Exception as e:
         await c.send({"type": "answer", "id": msg.get("id"), "error": f"Couldn't hear that: {e}"})
         return
-    await c.send({"type": "transcript", "id": msg.get("id"), "text": text})
-    if not text:
-        await c.send({"type": "answer", "id": msg.get("id"), "error": "I didn't catch anything. Try again?"})
-        return
-    await _answer(c, msg, text)
+    await _heard_message(c, msg, text)
 
 
 async def _event(c: Client, msg: dict):
@@ -1153,6 +1239,16 @@ async def client_ws(ws: WebSocket):
                 if c.kind == "desktop":
                     _touched(c)                      # typing to Notch on a computer = he's at it
                 asyncio.create_task(_ask(c, msg))
+            elif kind == "voice_start":              # the mic button, streamed while he talks (voice_start below)
+                if c.kind == "desktop":
+                    _touched(c)
+                voice_start(c, msg)
+            elif kind == "voice_chunk":
+                voice_chunk(c, msg)
+            elif kind == "voice_cancel":
+                voice_cancel(c, msg)
+            elif kind == "voice_end":
+                asyncio.create_task(voice_end(c, msg))
             elif kind == "ask_audio":
                 if c.kind == "desktop":
                     _touched(c)
@@ -1234,6 +1330,7 @@ async def client_ws(ws: WebSocket):
         activity.log("warn", f"{c.label}: connection error {e!r}")
     finally:
         pinger.cancel()
+        voice_cancel(c)                              # a voice message half-recorded: stop streaming it
         c.fail_pending(f"{c.label} disconnected before finishing")
         if _clients.get(c.key) is c:
             _clients.pop(c.key)

@@ -324,8 +324,8 @@ export function ThreadScreen({
     [scope],
   );
   const onSendAudio = useCallback(
-    (b64: string) => {
-      const ok = sendAudio(b64, scope);
+    (b64: string, liveId?: string | null) => {
+      const ok = sendAudio(b64, scope, liveId);
       if (!ok) setHint("Notch isn't connected right now.");
       return ok;
     },

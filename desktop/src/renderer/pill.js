@@ -551,10 +551,16 @@ async function startRec() {
     const src = ctx.createMediaStreamSource(stream);
     const proc = ctx.createScriptProcessor(4096, 1, 1);
     const chunks = [];
-    proc.onaudioprocess = (ev) => chunks.push(new Float32Array(ev.inputBuffer.getChannelData(0)));
+    const live = ctx.sampleRate === 16000 ? `p${Date.now()}` : null;          // streamed while you talk
+    if (live) window.pill.act('voiceStart', { id: live });
+    proc.onaudioprocess = (ev) => {
+      const d = new Float32Array(ev.inputBuffer.getChannelData(0));
+      chunks.push(d);
+      if (live) window.pill.act('voiceChunk', { id: live, pcm: pcm16b64(d) });
+    };
     src.connect(proc);
     proc.connect(ctx.destination);
-    rec = { stream, ctx, proc, chunks, timer: setTimeout(() => stopRec(), 30000) };
+    rec = { stream, ctx, proc, chunks, live, timer: setTimeout(() => stopRec(), 30000) };
     mic.classList.add('rec');
     say.placeholder = 'Listening… click the mic to send';
     window.pill.hold(true);
@@ -562,6 +568,17 @@ async function startRec() {
     say.placeholder = 'Microphone not available';
     rec = null;
   }
+}
+
+// 256 ms of the mic as 16-bit PCM, base64: streamed to the server while you talk (voice_chunk) so the words are
+// ready the moment you click the mic again
+function pcm16b64(f32) {
+  const b = new Uint8Array(f32.length * 2);
+  const v = new DataView(b.buffer);
+  for (let i = 0; i < f32.length; i++) v.setInt16(i * 2, Math.max(-1, Math.min(1, f32[i])) * 0x7fff, true);
+  let bin = '';
+  for (let i = 0; i < b.length; i += 0x8000) bin += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
+  return btoa(bin);
 }
 
 function wav(float32, rate) {
@@ -592,9 +609,9 @@ async function stopRec() {
   window.pill.hold(false);
   render();
   const total = r.chunks.reduce((n, c) => n + c.length, 0);
-  if (total < rate * 0.5) return;
+  if (total < rate * 0.5) { if (r.live) window.pill.act('voiceCancel', { id: r.live }); return; }
   const all = new Float32Array(total);
   let o = 0;
   for (const c of r.chunks) { all.set(c, o); o += c.length; }
-  window.pill.act('askAudio', { audio: wav(all, rate) });
+  window.pill.act('askAudio', { audio: wav(all, rate), live: r.live });
 }

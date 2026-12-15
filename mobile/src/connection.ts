@@ -567,6 +567,7 @@ export class Connection {
   private featureTimer: ReturnType<typeof setTimeout> | undefined;
   private listTimer: ReturnType<typeof setTimeout> | undefined;
   private trackTimer: ReturnType<typeof setTimeout> | undefined;
+  private voiceWavs = new Map<string, string>(); // streamed voice messages: the WAV, until the transcript comes
   private searchQ = '';
 
   on<K extends keyof Handlers>(event: K, fn: Handlers[K]): () => void {
@@ -857,9 +858,18 @@ export class Connection {
         });
         break;
       }
-      case 'transcript':
-        this.emit('transcript', { id: String(msg.id ?? ''), text: String(msg.text ?? '') });
+      case 'transcript': {
+        const id = String(msg.id ?? '');
+        const wav = this.voiceWavs.get(id);
+        this.voiceWavs.delete(id);
+        if (wav && msg.error && /got lost/.test(String(msg.error))) {
+          // the server lost the stream (e.g. it reconnected meanwhile): send the whole recording instead
+          this.send({ type: 'ask_audio', id, audio: wav, format: 'wav', speak: false });
+          break;
+        }
+        this.emit('transcript', { id, text: String(msg.text ?? '') });
         break;
+      }
       case 'activity': {
         const item: ActivityItem = {
           key: `${Date.now().toString(36)}-${++this.seq}`,
@@ -1124,6 +1134,31 @@ export class Connection {
     if (!this.connected) return null;
     const id = this.newAskId();
     if (!this.send({ type: 'ask', id, text, speak: false })) return null;
+    this.track(id);
+    return id;
+  }
+
+  /** The mic button, streamed while he talks: the server has the words the moment he lets go. Returns the id. */
+  voiceStart(): string | null {
+    if (!this.connected) return null;
+    const id = this.newAskId();
+    return this.send({ type: 'voice_start', id }) ? id : null;
+  }
+
+  /** 16 kHz mono 16-bit PCM, base64. */
+  voiceChunk(id: string, pcm: string) {
+    this.send({ type: 'voice_chunk', id, pcm });
+  }
+
+  voiceCancel(id: string) {
+    this.send({ type: 'voice_cancel', id });
+  }
+
+  /** He let go: the words come back as `transcript`. The whole WAV is kept in case the server lost the stream. */
+  voiceEnd(id: string, base64: string): string | null {
+    if (!this.connected || !this.send({ type: 'voice_end', id, speak: false })) return null;
+    this.voiceWavs.set(id, base64);
+    setTimeout(() => this.voiceWavs.delete(id), 60000);
     this.track(id);
     return id;
   }

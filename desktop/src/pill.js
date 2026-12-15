@@ -784,9 +784,12 @@ class Pill {
         s.peek = true;
         s.busy = true;
         this.push();
-        try { await this.hooks.askAudio(d.audio); } finally { s.busy = false; this.push(); }
+        try { await this.hooks.askAudio(d.audio, d.live); } finally { s.busy = false; this.push(); }
         return;
       }
+      case 'voiceStart': case 'voiceChunk': case 'voiceCancel':   // the mic, streamed while he talks
+        if (this.hooks.voice) this.hooks.voice(type, d);
+        return;
       case 'peek': if (d.on) this.openPeek(!!d.focus); else { s.peek = false; this.push(); } return;
       case 'glance': this.openGlance(true); return;
       case 'chat': this.openChat(); return;

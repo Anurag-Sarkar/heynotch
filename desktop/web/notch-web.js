@@ -207,16 +207,24 @@
         });
       } finally { setTimeout(() => { asking--; }, 1500); }
     },
-    askAudio: async (b64) => {
+    voiceStart: (id) => { send({ type: 'voice_start', id }); },          // the mic, streamed while you talk
+    voiceChunk: (id, pcm) => { send({ type: 'voice_chunk', id, pcm }); },
+    voiceCancel: (id) => { send({ type: 'voice_cancel', id }); },
+    voiceEnd: (id, b64) => window.notch.askAudio(b64, id),
+    askAudio: async (b64, liveId) => {
       asking++;
       try {
-        const id = `v${Date.now()}`;
+        const id = liveId || `v${Date.now()}`;
         const answer = new Promise((resolve) => {
           const w = { type: 'answer', resolve };
           w.timer = setTimeout(() => resolve({ error: 'Notch took too long to answer.' }), 180000);
           conn.waiters.push(w);
         });
-        const t = await request({ type: 'ask_audio', id, audio: b64, format: 'wav', speak: !!prefs().speakTyped }, 'transcript', 30000);
+        const speak = !!prefs().speakTyped;
+        let t = liveId ? await request({ type: 'voice_end', id, speak }, 'transcript', 30000) : null;
+        if (!t || (t.error && /got lost/.test(t.error))) {
+          t = await request({ type: 'ask_audio', id, audio: b64, format: 'wav', speak }, 'transcript', 30000);
+        }
         if (t.error) return { error: t.error };
         emit('transcript', t.text);
         return await answer;

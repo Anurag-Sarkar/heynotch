@@ -1,14 +1,15 @@
 // Web preview: record from the browser microphone and encode the same 16 kHz mono 16-bit WAV as the iPhone does.
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-export type Recording = { base64: string; seconds: number };
+export type Recording = { base64: string; seconds: number; streamed?: boolean };
+export type OnPcm = (pcm: string) => void; // 16 kHz mono 16-bit PCM, base64
 
 export type RecorderApi = {
   recording: boolean;
   seconds: number;
   level: number;
   error: string;
-  start: () => Promise<boolean>;
+  start: (onPcm?: OnPcm) => Promise<boolean>;
   stop: () => Promise<Recording | null>;
   cancel: () => Promise<void>;
 };
@@ -23,7 +24,17 @@ type Session = {
   source: MediaStreamAudioSourceNode;
   chunks: Float32Array[];
   startedAt: number;
+  streamed: boolean;
 };
+
+function pcmBase64(pcm: Int16Array): string {
+  const bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + 0x8000)));
+  }
+  return btoa(bin);
+}
 
 function downsample(chunks: Float32Array[], from: number): Int16Array {
   const total = chunks.reduce((n, c) => n + c.length, 0);
@@ -108,7 +119,7 @@ export function useRecorder(): RecorderApi {
     return s;
   }, []);
 
-  const start = useCallback(async () => {
+  const start = useCallback(async (onPcm?: OnPcm) => {
     setError('');
     if (session.current) return true;
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -122,10 +133,20 @@ export function useRecorder(): RecorderApi {
       const ctx = new AudioContext();
       const source = ctx.createMediaStreamSource(stream);
       const node = ctx.createScriptProcessor(4096, 1, 1);
-      const s: Session = { stream, ctx, node, source, chunks: [], startedAt: performance.now() };
+      const s: Session = { stream, ctx, node, source, chunks: [], startedAt: performance.now(), streamed: !!onPcm };
+      let carry = new Float32Array(0); // samples left over between pieces (the rate rarely divides evenly)
       node.onaudioprocess = (e) => {
         const data = e.inputBuffer.getChannelData(0);
         s.chunks.push(new Float32Array(data));
+        if (onPcm) {
+          const all = new Float32Array(carry.length + data.length);
+          all.set(carry);
+          all.set(data, carry.length);
+          const ratio = ctx.sampleRate / RATE;
+          const used = Math.floor(Math.floor(all.length / ratio) * ratio);
+          if (used > 0) onPcm(pcmBase64(downsample([all.subarray(0, used)], ctx.sampleRate)));
+          carry = all.slice(used);
+        }
         let sum = 0;
         for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
         const rms = Math.sqrt(sum / data.length);
@@ -146,7 +167,7 @@ export function useRecorder(): RecorderApi {
     const s = teardown();
     if (!s) return null;
     const pcm = downsample(s.chunks, s.ctx.sampleRate);
-    return { base64: wavBase64(pcm), seconds: pcm.length / RATE };
+    return { base64: wavBase64(pcm), seconds: pcm.length / RATE, streamed: s.streamed };
   }, [teardown]);
 
   const cancel = useCallback(async () => {

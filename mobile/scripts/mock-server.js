@@ -1027,6 +1027,28 @@ wss.on('connection', (ws, req) => {
         }, 700);
         break;
       }
+      case 'voice_start':                    // the mic button, streamed while he talks (16 kHz mono 16-bit PCM)
+        client.voice = { id: msg.id, bytes: 0 };
+        break;
+      case 'voice_chunk':
+        if (client.voice && client.voice.id === msg.id) client.voice.bytes += Buffer.from(String(msg.pcm || ''), 'base64').length;
+        break;
+      case 'voice_cancel':
+        client.voice = null;
+        break;
+      case 'voice_end': {
+        const v = client.voice && client.voice.id === msg.id ? client.voice : null;
+        client.voice = null;
+        if (!v) return send(ws, { type: 'transcript', id: msg.id, error: 'That recording got lost. Try again?' });
+        log(`voice ${msg.id}: ${(v.bytes / 32000).toFixed(1)} s streamed`);
+        const heard = "What's on my plate today?";
+        setTimeout(() => {
+          send(ws, { type: 'transcript', id: msg.id, text: heard });
+          activity('heard', `(spoken on ${client.label}) ${heard}`);
+          answer(client, msg.id, heard);
+        }, 300);
+        break;
+      }
       case 'volume': {                       // {level} or {step}; everyone hears the new value
         if (msg.level != null) volume = Math.max(1, Math.min(10, Math.round(Number(msg.level)) || volume));
         else if (msg.step) volume = Math.max(1, Math.min(10, volume + (msg.step > 0 ? 1 : -1)));

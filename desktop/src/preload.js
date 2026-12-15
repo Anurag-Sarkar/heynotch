@@ -14,6 +14,10 @@ contextBridge.exposeInMainWorld('notch', {
   answer: call('approval'),
   ask: call('ask'),
   askAudio: call('ask:audio'),
+  voiceStart: call('voice:start'),           // the mic, streamed to Notch while you talk
+  voiceChunk: call('voice:chunk'),
+  voiceCancel: call('voice:cancel'),
+  voiceEnd: call('voice:end'),
   history: call('history'),
   pairCode: call('pair:code'),
   redeem: call('pair:redeem'),

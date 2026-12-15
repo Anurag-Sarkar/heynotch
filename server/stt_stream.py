@@ -37,7 +37,9 @@ class Segment:
 
 
 class LiveStream:
-    def __init__(self):
+    def __init__(self, diarize: bool | None = None, endpoints: bool = True):
+        self.diarize = config.SPEAKER_FILTER if diarize is None else diarize
+        self.endpoints = endpoints
         self.ws = None
         self.failed = ""                 # why it stopped working ("" = fine)
         self.closed = False
@@ -52,6 +54,7 @@ class LiveStream:
         self.opened_at = time.perf_counter()
         self.last_feed = time.perf_counter()
         self.q: asyncio.Queue = asyncio.Queue()
+        self.fin = asyncio.Event()                           # Soniox's "<fin>": a finalize was done
         self.tasks: list = []
         self.connect_ms = None
 
@@ -63,7 +66,7 @@ class LiveStream:
         try:
             self.ws = await soniox.connect()
             await self.ws.send(json.dumps(soniox.start_message(
-                "pcm_s16le", diarize=config.SPEAKER_FILTER, endpoints=True)))
+                "pcm_s16le", diarize=self.diarize, endpoints=self.endpoints)))
         except Exception as e:
             self.failed = f"couldn't connect: {e!r}"[:200]
             return
@@ -94,6 +97,9 @@ class LiveStream:
             while not self.closed:
                 try:
                     pcm = await asyncio.wait_for(self.q.get(), 5)
+                    if pcm is None:                          # finish(): that's all the audio - the last words now
+                        await self.ws.send(json.dumps({"type": "finalize"}))
+                        continue
                     await self.ws.send(pcm)
                 except asyncio.TimeoutError:
                     if time.perf_counter() - self.last_feed > 10:    # no audio for 10 s: the chat is over
@@ -121,7 +127,9 @@ class LiveStream:
                     if t.get("is_final"):
                         if t.get("text") == "<end>":
                             self.ends.append((len(self.final), time.perf_counter()))
-                        elif t.get("text") != "<fin>":
+                        elif t.get("text") == "<fin>":
+                            self.fin.set()                       # everything sent so far is final now
+                        else:
                             self.final.append(t)
                     else:
                         nonfinal.append(t)
@@ -134,6 +142,24 @@ class LiveStream:
         except Exception as e:
             if not self.closed:
                 self.failed = f"receiving failed: {e!r}"[:200]
+
+    async def finish(self, timeout: float = 8.0) -> str | None:
+        """No more audio (a voice message ended): wait for the last words, return the text (None = it failed)."""
+        from stt.soniox import text_of
+        t0 = time.perf_counter()
+        while self.ws is None and not self.failed and time.perf_counter() - t0 < 4:
+            await asyncio.sleep(0.05)                        # still connecting
+        if self.failed or self.ws is None or len(self.tasks) < 2:
+            await self.close()
+            return None
+        self.q.put_nowait(None)
+        try:
+            await asyncio.wait_for(self.fin.wait(), timeout)
+        except asyncio.TimeoutError:
+            self.failed = self.failed or "no final text in time"
+        ok = not self.failed
+        asyncio.create_task(self.close())                    # hanging up can take a moment: don't wait for it
+        return text_of(self.final) if ok else None
 
     async def close(self):
         """End of the chat: stop sending (and paying), close the socket."""

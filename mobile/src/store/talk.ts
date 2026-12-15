@@ -64,9 +64,10 @@ export function sendText(text: string, scope: string): boolean {
   return true;
 }
 
-/** Send a voice message (base64 WAV). The bubble fills in when the transcript arrives. */
-export function sendAudio(base64: string, scope: string): boolean {
-  const id = connection.askAudio(base64);
+/** Send a voice message (base64 WAV). The bubble fills in when the transcript arrives.
+ *  liveId: it was streamed while he talked (startVoice), so the server only needs "that's it". */
+export function sendAudio(base64: string, scope: string, liveId?: string | null): boolean {
+  const id = (liveId && connection.voiceEnd(liveId, base64)) || connection.askAudio(base64);
   if (!id) {
     haptics.warn();
     return false;
@@ -74,6 +75,19 @@ export function sendAudio(base64: string, scope: string): boolean {
   haptics.send();
   add({ askId: id, scope, sentAt: Date.now(), text: '', voice: true, transcribing: true, steps: [], done: false });
   return true;
+}
+
+/** The mic button pressed: stream what it hears to Notch while he talks. Null = not connected. */
+export function startVoice(): string | null {
+  return connection.voiceStart();
+}
+
+export function voiceChunk(id: string, pcm: string) {
+  connection.voiceChunk(id, pcm);
+}
+
+export function cancelVoice(id: string) {
+  connection.voiceCancel(id);
 }
 
 connection.on('transcript', ({ id, text }) => {

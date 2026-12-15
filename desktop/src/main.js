@@ -308,16 +308,22 @@ async function pillAsk(text, shown, snipPath) {
   }
 }
 
-async function askAudio(b64, onHeard) {
+// liveId: the recording was streamed while he talked (voice_start/voice_chunk): the server only needs "that's it".
+// If it lost the stream (e.g. it reconnected meanwhile), the whole recording goes as before.
+async function askAudio(b64, onHeard, liveId) {
   asking++;
   try {
-    const id = `v${Date.now()}`;
+    const id = liveId || `v${Date.now()}`;
     const answer = new Promise((resolve) => {
       const w = { type: 'answer', resolve };
       w.timer = setTimeout(() => resolve({ error: 'Notch took too long to answer.' }), 180000);
       conn.waiters.push(w);
     });
-    const t = await conn.request({ type: 'ask_audio', id, audio: b64, format: 'wav', speak: settings.get().speakTyped }, 'transcript', 30000);
+    const speak = settings.get().speakTyped;
+    let t = liveId ? await conn.request({ type: 'voice_end', id, speak }, 'transcript', 30000) : null;
+    if (!t || (t.error && /got lost/.test(t.error))) {
+      t = await conn.request({ type: 'ask_audio', id, audio: b64, format: 'wav', speak }, 'transcript', 30000);
+    }
     if (t.error) return { error: t.error };
     onHeard(t.text);
     return await answer;
@@ -326,9 +332,14 @@ async function askAudio(b64, onHeard) {
   }
 }
 
-async function pillAskAudio(b64) {
+function voiceStream(type, d) {
+  const kind = { voiceStart: 'voice_start', voiceChunk: 'voice_chunk', voiceCancel: 'voice_cancel' }[type];
+  if (kind && d && d.id) conn.send({ type: kind, id: String(d.id), ...(kind === 'voice_chunk' ? { pcm: String(d.pcm || '') } : {}) });
+}
+
+async function pillAskAudio(b64, liveId) {
   let ex = null;
-  const ans = await askAudio(b64, (heard) => { ex = pill.heard(heard || '…', 'here'); });
+  const ans = await askAudio(b64, (heard) => { ex = pill.heard(heard || '…', 'here'); }, liveId);
   if (!ex) ex = pill.heard('(voice)', 'here');
   pill.settle(ex, ans.error || ans.text || '(no answer)', { error: !!ans.error });
 }
@@ -718,6 +729,15 @@ function setupIpc() {
       setTimeout(() => { asking--; }, 1500);
     }
   });
+  ipcMain.handle('voice:start', (_e, id) => voiceStream('voiceStart', { id }));
+  ipcMain.handle('voice:chunk', (_e, id, pcm) => voiceStream('voiceChunk', { id, pcm }));
+  ipcMain.handle('voice:cancel', (_e, id) => voiceStream('voiceCancel', { id }));
+  ipcMain.handle('voice:end', async (_e, id, b64) => {
+    let ex = null;
+    const ans = await askAudio(b64, (heard) => { send('transcript', heard); if (pill) ex = pill.heard(heard, 'window'); }, id);
+    if (pill && ex) pill.settle(ex, ans.error || ans.text || '', { error: !!ans.error });
+    return ans;
+  });
   ipcMain.handle('ask:audio', async (_e, b64) => {
     let ex = null;
     const ans = await askAudio(b64, (heard) => { send('transcript', heard); if (pill) ex = pill.heard(heard, 'window'); });
@@ -852,7 +872,8 @@ app.whenReady().then(async () => {
       ask: (text, snipPath) => pillAsk(text, snipPath ? `${text}  · about a snip` : undefined, snipPath),
       snip: () => snipAndAsk(),
       meetingStop: () => meetingStop(),
-      askAudio: (b64) => pillAskAudio(b64),
+      askAudio: (b64, liveId) => pillAskAudio(b64, liveId),
+      voice: (type, d) => voiceStream(type, d),
       approval: (id, yes) => (String(id).startsWith('srv:') ? answerRemote(String(id).slice(4), yes) : answerApproval(id, yes)),
       undo: async () => { const r = await files.undoLast(); updateTray(); send('state', state()); return r; },
       open: () => showWindow({ view: 'chats' }),          // the notch's expand button: the chat going on now
