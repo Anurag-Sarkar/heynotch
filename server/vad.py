@@ -121,6 +121,10 @@ class Turns:
         self.draft = None
         self.pre.clear()
 
+    def set_end_ms(self, end_ms: int):
+        """How much silence ends a sentence (live speech-to-text decides itself, this is then only a safety net)."""
+        self.end_frames = max(1, int(end_ms / (FRAME * 1000 / SAMPLE_RATE)))
+
     def cut(self, keep_frames: int) -> bytes | None:
         """End the current sentence now, keeping only its first keep_frames (voice ID: the rest isn't you).
         Returns the kept audio, or None if less than a second is left."""

@@ -940,6 +940,54 @@ async function wakeRevSort(b) {
 
 // ---------------- Voice ID ----------------
 
+// ---------------- Speech lab: a saved recording through Soniox ----------------
+
+const SL = { src: [], how: 'live' };
+SEC.sttlab = {
+  title: 'Speech lab',
+  html: () => `<h1>Speech lab</h1><p class="lead">Run one of your saved recordings through Soniox and see what it heard, who said what (speaker labels) and how long it took. <b>Live</b> plays it in real time exactly as a hands-free chat hears you: your sentences, where each one ended, and words dropped as someone else's. <b>File</b> sends it whole, like a meeting.</p>
+    <div class="group">
+      <div class="row"><select id="slSrc" class="flex"><option>Loading…</option></select><button class="btn small" id="slPlay" title="Play" aria-label="Play">▶</button></div>
+      ${row('How', 'Live takes as long as the recording; File is quicker for long ones.', `<div class="seg" id="slHow"><button data-v="live" class="on">Live</button><button data-v="file">File</button></div>`)}
+      <div class="row"><span class="sub grow" id="slMsg">Costs about $0.12 an hour of audio (a 10-second clip is a fraction of a cent).</span><button class="btn primary" id="slGo">Run through Soniox</button></div></div>
+    <div id="slOut"></div>`,
+  bind(el) {
+    $$('#slHow button', el).forEach((b) => b.addEventListener('click', () => {
+      SL.how = b.dataset.v; $$('#slHow button', el).forEach((x) => x.classList.toggle('on', x === b));
+    }));
+    $('#slGo', el).addEventListener('click', () => run(sttLabGo));
+    $('#slPlay', el).addEventListener('click', () => {
+      const s = SL.src[+$('#slSrc').value]; if (!s) return;
+      playPath(s.kind === 'rec' ? `/api/panel/recordings/${encodeURIComponent(s.id)}/raw.wav` : `/api/lab/stt/meeting/${encodeURIComponent(s.id)}`, 'Recording not found.');
+    });
+  },
+  async load() {
+    const r = await api('GET', '/api/lab/stt/sources');
+    SL.src = r.sources || [];
+    $('#slSrc').innerHTML = SL.src.length ? SL.src.map((s, i) => `<option value="${i}">${esc(s.label)}</option>`).join('')
+      : '<option>No recordings yet: talk to Notch first</option>';
+  },
+};
+
+async function sttLabGo() {
+  const s = SL.src[+$('#slSrc').value];
+  if (!s) return;
+  const go = $('#slGo');
+  go.disabled = true;
+  $('#slMsg').textContent = SL.how === 'live' ? `Playing it to Soniox in real time (${s.seconds || '?'} s)…` : 'Sending the file to Soniox…';
+  try {
+    const r = await api('POST', '/api/lab/stt/try', { kind: s.kind, id: s.id, how: SL.how });
+    if (!r.ok) { $('#slMsg').textContent = r.error || 'It didn\'t work.'; return; }
+    $('#slMsg').textContent = `Done: ${r.seconds} s of audio in ${(r.ms / 1000).toFixed(1)} s · about $${r.cost}${r.connect_ms != null ? ` · connected in ${r.connect_ms} ms` : ''}`;
+    const t = (x) => `${(+x).toFixed(1)} s`;
+    const sents = (r.sentences || []).map((x) => row(esc(x.text || '(nothing)'),
+      `${t(x.start)} – ${t(x.end)} · ${x.why === 'end' ? 'Soniox heard you finish' : 'only someone else talking after'} · text ready <b>${x.ready_ms} ms</b> after your last word${x.labels && x.labels.length ? ` · speakers ${esc(x.labels.join(', '))}` : ''}${x.ambiguous ? ' · <b>not the first speaker: voice ID decides</b>' : ''}${x.dropped ? `<br>dropped as someone else's: “${esc(x.dropped)}”` : ''}`)).join('');
+    const turns = (r.turns || []).map((x) => row(esc(x.text), `speaker ${x.speaker + 1} · ${t(x.start)} – ${t(x.end)}`)).join('');
+    $('#slOut').innerHTML = (r.sentences ? `<div class="group-title">Your sentences (as a chat would answer them)</div><div class="group">${sents || emptyRow('No sentence of yours heard.')}</div>` : '')
+      + `<div class="group-title">Everything, by speaker</div><div class="group">${turns || emptyRow('Nothing heard.')}</div>`;
+  } finally { go.disabled = false; }
+}
+
 SEC.voiceid = {
   title: 'Voice ID',
   wide: true,

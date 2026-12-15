@@ -34,9 +34,12 @@ FIELDS = {
     "expressive":     ("EXPRESSIVE", bool,     "Emotion cues in the voice ([excited], [laughing]...)", None),
     "temperature":    ("TTS_TEMPERATURE", float, "Playfulness of the flash voice (1 = calm, 2 = wild)", None),
     "reply_language": ("REPLY_LANGUAGE", str,  "Reply language", ["english", "match"]),
-    "stt_provider":   ("STT_PROVIDER", str,    "Speech-to-text service", ["sarvam", "fish"]),
-    "stt_mode":       ("STT_MODE", str,        "Speech-to-text mode",
-                       ["transcribe", "codemix", "translit", "translate", "verbatim"]),
+    "stt_provider":   ("STT_PROVIDER", str,    "Speech-to-text service", ["soniox", "fish"]),
+    "stt_mode":       ("STT_MODE", str,        "Hindi written as", ["translit", "transcribe"]),
+    "stt_stream":     ("STT_STREAM", bool,     "Live speech-to-text while you talk (faster after long sentences)", None),
+    "speaker_filter": ("SPEAKER_FILTER", bool, "Only hear the person who said \"Hey Notch\" (drop other voices)", None),
+    "stt_end_delay_ms": ("STT_END_DELAY_MS", int, "Longest wait after your last word (ms)", None),
+    "stt_end_sensitivity": ("STT_END_SENSITIVITY", float, "End of sentence: -1 waits through pauses ... 1 answers sooner", None),
     "hpf_hz":         ("HPF_HZ", float,        "Cut rumble below (Hz)", None),
     "lpf_hz":         ("LPF_HZ", float,        "Cut hiss above (Hz, 0 = off)", None),
     "gate":           ("GATE", float,          "Silence quiet parts (0-0.2, 0 = off)", None),
@@ -102,13 +105,14 @@ GROUPS = {
     "Voice": ["tts_provider", "voice", "fish_voice", "fish_model", "fish_model_custom", "fish_latency", "fish_prebuffer_ms", "voice_model", "speed", "volume_db", "temperature"],
     "Print farm announcements": ["farm_watch", "farm_say_done", "farm_say_errors", "farm_say_offline", "farm_poll_s", "farm_gather_s", "farm_done_gap_s", "farm_many",
                                  "farm_quiet"],
-    "Hearing you": ["stt_provider", "stt_mode", "noise_suppress", "noise_keep", "dereverb", "clarity_db", "level_target_db",
+    "Hearing you": ["stt_provider", "stt_mode", "stt_stream", "speaker_filter", "stt_end_delay_ms", "stt_end_sensitivity", "noise_suppress", "noise_keep", "dereverb", "clarity_db", "level_target_db",
                     "hpf_hz", "lpf_hz", "gate"],
 }
 LIMITS = {"volume_db": (-12, 15), "speed": (0.5, 1.5), "live_first_s": (1, 15), "live_idle_s": (0, 30),
           "live_end_ms": (300, 2000), "noise_keep": (0, 0.5), "clarity_db": (0, 12), "temperature": (0.5, 2.0), "hpf_hz": (0, 400), "lpf_hz": (0, 8000), "gate": (0, 0.2),
           "join_within_s": (0, 10), "follow_max_s": (3, 60), "wake_threshold": (0.5, 0.99), "wake_hits": (1, 5),
-          "wake_sure": (0.9, 1.0), "wake_min_db": (-99, 0), "echo_tail_ms": (0, 1500), "follow_level_db": (0, 40), "farm_poll_s": (10, 600), "farm_gather_s": (0, 600), "farm_done_gap_s": (0, 3600), "farm_many": (1, 20), "live_question_s": (0, 30), "level_target_db": (-30, -6), "voice_id_threshold": (0.1, 0.9), "voice_id_auto_best": (0.6, 0.95), "voice_id_auto_medium": (0.4, 0.9), "turn_max_s": (5, 30), "wake_check_threshold": (0, 0.99), "fish_prebuffer_ms": (0, 2000)}
+          "wake_sure": (0.9, 1.0), "wake_min_db": (-99, 0), "echo_tail_ms": (0, 1500), "follow_level_db": (0, 40), "farm_poll_s": (10, 600), "farm_gather_s": (0, 600), "farm_done_gap_s": (0, 3600), "farm_many": (1, 20), "live_question_s": (0, 30), "level_target_db": (-30, -6), "voice_id_threshold": (0.1, 0.9), "voice_id_auto_best": (0.6, 0.95), "voice_id_auto_medium": (0.4, 0.9), "turn_max_s": (5, 30), "wake_check_threshold": (0, 0.99), "fish_prebuffer_ms": (0, 2000),
+          "stt_end_delay_ms": (500, 3000), "stt_end_sensitivity": (-1, 1)}
 
 
 def _read() -> dict:

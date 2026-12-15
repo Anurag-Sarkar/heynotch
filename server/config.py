@@ -34,13 +34,13 @@ def _b(name, default):
 
 
 # ---------- which service does what ----------
-STT_PROVIDER = os.getenv("STT_PROVIDER", "sarvam")           # quick voice commands: sarvam | fish
-MEETING_PROVIDER = os.getenv("MEETING_PROVIDER", STT_PROVIDER)  # meetings with speaker labels: sarvam | fish
+STT_PROVIDER = os.getenv("STT_PROVIDER", "soniox")           # what you say to Notch: soniox | fish
+MEETING_PROVIDER = os.getenv("MEETING_PROVIDER", STT_PROVIDER)  # meetings with speaker labels: soniox | fish
 
 # ---------- speech-to-text output ----------
-# transcribe = as spoken (Hindi in Devanagari) | codemix = Hindi in Devanagari, English words in English
-# translit = all Roman letters | translate = English   (modes other than transcribe: Sarvam only)
-STT_MODE = os.getenv("STT_MODE", "transcribe")
+# translit = Hindi in plain Latin letters ("main theek hoon"; translit.py) | transcribe = as heard (Hindi in Devanagari)
+STT_MODE = os.getenv("STT_MODE", "translit")
+STT_LANGS = os.getenv("STT_LANGS", "en,hi")                  # languages you speak (Soniox hints)
 LANGUAGE = os.getenv("LANGUAGE", "hi-IN")                    # "unknown" = auto-detect
 
 # ---------- meetings ----------
@@ -52,6 +52,18 @@ MEETINGS_DIR = os.getenv("MEETINGS_DIR", "meetings")
 # ---------- provider details ----------
 SARVAM_API_KEY = os.getenv("SARVAM_API_KEY", "")
 SARVAM_MODEL = os.getenv("SARVAM_MODEL", "saaras:v4")
+
+SONIOX_API_KEY = os.getenv("SONIOX_API_KEY", "")
+SONIOX_RT_MODEL = os.getenv("SONIOX_RT_MODEL", "stt-rt-v6")          # real-time (chats)
+SONIOX_ASYNC_MODEL = os.getenv("SONIOX_ASYNC_MODEL", "stt-async-v6")  # files (meetings)
+
+# ---------- live speech-to-text in hands-free chats (stt_stream.py) ----------
+STT_STREAM = _b("STT_STREAM", "1")              # words arrive while you talk; Soniox decides when you've finished
+SPEAKER_FILTER = _b("SPEAKER_FILTER", "1")      # only the person who said "Hey Notch": other voices' words dropped
+STT_END_DELAY_MS = int(os.getenv("STT_END_DELAY_MS", "1500"))     # longest wait after your last word (500-3000)
+STT_END_SENSITIVITY = _f("STT_END_SENSITIVITY", "0")             # -1 waits longer through pauses ... 1 ends sooner
+STT_OTHERS_END_MS = int(os.getenv("STT_OTHERS_END_MS", "800"))   # only other people talking this long = you're done
+STT_STREAM_LAG_MS = int(os.getenv("STT_STREAM_LAG_MS", "2500"))  # live text this far behind = fall back to clips
 
 FISH_API_KEY = os.getenv("FISH_API_KEY", "")
 FISH_STT_MODEL = os.getenv("FISH_STT_MODEL", "transcribe-2-pro")

@@ -122,3 +122,114 @@ async def apply(request: Request):
     except (ValueError, TypeError) as e:
         return {"ok": False, "error": str(e)}
     return {"ok": True, "saved": done}
+
+
+# ---------------- speech-to-text lab (admin page, "Speech lab"): a saved recording through Soniox ----------------
+
+def _stt_source(kind: str, sid: str) -> str | None:
+    import os
+    if kind == "rec":
+        return recordings.path(sid, "raw")
+    if kind == "meeting":
+        name = os.path.basename(sid)
+        p = os.path.join(config.MEETINGS_DIR, name)
+        return p if name.lower().endswith(".wav") and os.path.exists(p) else None
+    return None
+
+
+@router.get("/api/lab/stt/sources")
+async def stt_sources(request: Request):
+    _allowed(request)
+    import glob
+    import os
+    import wave
+    out = []
+    for r in reversed(recordings.load()[-30:]):
+        if recordings.path(r["id"], "raw"):
+            out.append({"kind": "rec", "id": r["id"], "seconds": r.get("seconds"),
+                        "label": f"{r.get('date', '')} {r.get('time', '')} · {r.get('seconds', '?')} s · {(r.get('text') or '')[:70]}"})
+    for p in sorted(glob.glob(os.path.join(config.MEETINGS_DIR, "*.wav")), reverse=True)[:20]:
+        try:
+            with wave.open(p) as w:
+                secs = w.getnframes() / w.getframerate()
+        except Exception:
+            continue
+        out.append({"kind": "meeting", "id": os.path.basename(p), "seconds": round(secs, 1),
+                    "label": f"Meeting {os.path.basename(p)[8:-4]} · {secs / 60:.1f} min"})
+    return {"sources": out}
+
+
+async def soniox_live(pcm: bytes) -> dict:
+    """Feed audio through the live socket exactly as a chat does (32 ms at a time, in real time)."""
+    import asyncio
+    import stt_stream
+    from stt import soniox
+    s = stt_stream.LiveStream()
+    g = stt_stream.Segmenter(s, config.SPEAKER_FILTER, config.STT_OTHERS_END_MS)
+    await s.open()
+    if s.failed:
+        return {"ok": False, "error": s.failed}
+    sents = []
+
+    def take():
+        for x in g.poll():
+            sents.append({"text": x.text, "start": x.t0 / 1000, "end": x.t1 / 1000, "why": x.reason,
+                          "ready_ms": round((x.ready_at - s.wall_at(x.t1)) * 1000), "dropped": x.dropped,
+                          "ambiguous": x.ambiguous, "labels": x.labels})
+    t0 = time.perf_counter()
+    try:
+        for i in range(0, len(pcm), 1024):
+            s.feed(pcm[i:i + 1024])
+            take()
+            await asyncio.sleep(max(0.0, t0 + (i + 1024) / 32000 - time.perf_counter()))
+        quiet = bytes(1024)                                    # then silence, as a robot would send
+        for _ in range(int((config.STT_END_DELAY_MS + 1500) / 32)):
+            s.feed(quiet)
+            take()
+            await asyncio.sleep(0.032)
+        take()
+    finally:
+        await s.close()
+    return {"ok": not s.failed, "error": s.failed, "sentences": sents, "connect_ms": s.connect_ms,
+            "turns": [t.__dict__ for t in soniox.turns_of(s.final)], "text": soniox.text_of(s.final)}
+
+
+@router.post("/api/lab/stt/try")
+async def stt_try(request: Request):
+    _allowed(request)
+    import asyncio
+    import wave
+    body = await request.json()
+    p = _stt_source(str(body.get("kind", "")), str(body.get("id", "")))
+    if not p:
+        return {"ok": False, "error": "recording not found"}
+    how = "file" if body.get("how") == "file" else "live"
+    with wave.open(p) as w:
+        rate, secs = w.getframerate(), w.getnframes() / w.getframerate()
+        pcm = w.readframes(w.getnframes()) if how == "live" else b""
+    t0 = time.perf_counter()
+    try:
+        if how == "live":
+            if rate != config.SAMPLE_RATE or secs > 180:
+                return {"ok": False, "error": "Live works on recordings up to 3 minutes at 16 kHz: use File for this one."}
+            res = await soniox_live(pcm)
+        else:
+            tr = await asyncio.to_thread(stt.get("soniox").transcribe_meeting, p, config.MEETING_SPEAKERS,
+                                         config.STT_MODE, config.LANGUAGE)
+            res = {"ok": True, "text": tr.text, "turns": [t.__dict__ for t in tr.turns]}
+    except Exception as e:
+        return {"ok": False, "error": f"{e}"[:300]}
+    res.update(how=how, seconds=round(secs, 1), ms=round((time.perf_counter() - t0) * 1000),
+               cost=round(secs / 3600 * (0.12 if how == "live" else 0.10), 5))
+    return res
+
+
+@router.get("/api/lab/stt/meeting/{name}")
+async def stt_meeting_audio(name: str, request: Request):
+    _allowed(request)
+    from fastapi import HTTPException
+    from fastapi.responses import FileResponse
+    p = _stt_source("meeting", name)
+    if not p:
+        raise HTTPException(404, "Recording not found.")
+    return FileResponse(p, media_type="audio/wav")

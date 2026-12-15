@@ -50,6 +50,7 @@ import voices
 import hub
 import meeting
 import stt
+import stt_stream
 import tts
 import mcp_client
 import web_admin
@@ -187,6 +188,12 @@ class Turn:
         self.outer = self.inner = None          # the tasks working on it
         self.committed = False                  # Notch started speaking or called a tool: too late to join
         self.ended = time.perf_counter()
+        self.text = None                        # live speech-to-text: what was heard (None = transcribe the audio)
+        self.t1_ms = None                       # ... and where in the chat's audio your last word ended
+        self.on_you = None                      # called when voice ID says it was you (live: adopt that speaker label)
+
+    def busy(self) -> bool:
+        return any(t is not None and not t.done() for t in (self.outer, self.inner))
 
     def joinable(self, within_s: float) -> bool:
         busy = any(t is not None and not t.done() for t in (self.outer, self.inner))
@@ -315,6 +322,10 @@ def preclean(audio: bytes) -> asyncio.Future:
 _heard: dict = {}       # audio -> task transcribing it (started during your pause, like the clean-up)
 
 
+def live_end_ms_used() -> int:
+    return int(config.LIVE_END_MS)
+
+
 def pretranscribe(audio: bytes, clip: bytes | None = None) -> asyncio.Future:
     """Speech-to-text for a sentence, started as soon as you pause. If you don't carry on talking, the text is
     (nearly) ready when the turn ends - this hides most of the speech-to-text wait inside the end-of-speech wait."""
@@ -347,14 +358,14 @@ def warm_connections():
 
 
 async def handle_command(ws: WebSocket, audio: bytes, t_end: float, follow_up: bool = False,
-                         turn: "Turn | None" = None, first_wake: bool = False):
+                         turn: "Turn | None" = None, first_wake: bool = False, heard: str | None = None):
     """Transcribe, ask Haiku, speak. Counts itself in `thinking` until the reply has been sent."""
     global thinking, _last_turn
     thinking += 1
     _last_turn = time.time()
     task = None
     try:
-        task = await _handle_command(ws, audio, t_end, follow_up, turn, first_wake)
+        task = await _handle_command(ws, audio, t_end, follow_up, turn, first_wake, heard)
         if turn is not None:
             turn.inner = task
     finally:
@@ -427,7 +438,8 @@ def _done_thinking(_):
 
 
 async def _handle_command(ws: WebSocket, audio: bytes, t_end: float, follow_up: bool = False,
-                          turn: "Turn | None" = None, first_wake: bool = False):
+                          turn: "Turn | None" = None, first_wake: bool = False, heard: str | None = None):
+    """heard: the words, already known from live speech-to-text (stt_stream.py); t_end is then when you stopped."""
     if turn is not None:
         brain.current_turn.set(turn)                 # lets a tool call mark the turn as "too late to join"
     secs = len(audio) / (config.SAMPLE_RATE * 2)
@@ -437,28 +449,40 @@ async def _handle_command(ws: WebSocket, audio: bytes, t_end: float, follow_up: 
     with open("debug/raw_utterance.wav", "wb") as f:        # exactly what the device sent (use with tune.py)
         f.write(pcm_to_wav(audio))
     t_clean0 = time.perf_counter()
-    clip = await preclean(audio)                            # usually already done during your pause
-    _cleaned.pop(audio, None)
-    clean_ms = round((time.perf_counter() - t_clean0) * 1000)
-    wav = pcm_to_wav(clip)
-    with open("debug/last_utterance.wav", "wb") as f:       # exactly what goes to speech-to-text
-        f.write(wav)
+    clip, clean_ms, clip_task = b"", 0, None
+    if heard is None:
+        clip = await preclean(audio)                        # usually already done during your pause
+        _cleaned.pop(audio, None)
+        clean_ms = round((time.perf_counter() - t_clean0) * 1000)
+        wav = pcm_to_wav(clip)
+        with open("debug/last_utterance.wav", "wb") as f:   # exactly what goes to speech-to-text
+            f.write(wav)
+    else:
+        clip_task = preclean(audio)                         # only for the saved recording: nothing waits for it
 
     # voice ID runs alongside speech-to-text (~50 ms): is this really you?
     vid_task = (asyncio.ensure_future(asyncio.to_thread(voiceid.score, audio))
                 if voiceid.active(follow_up) else None)
     engine = stt.get(config.STT_PROVIDER)
     t0 = time.perf_counter()
-    early = audio in _heard
-    try:
-        text = await pretranscribe(audio, clip)             # usually already running since your pause began
-    finally:
-        _heard.pop(audio, None)
-    t1 = time.perf_counter()
-    if early:
-        print(f"speech-to-text started early (during your pause): only {round((t1 - t0) * 1000)} ms left to wait")
-    print(f"heard ({secs:.1f}s, {engine.name}/{config.STT_MODE}, {round((t1 - t0) * 1000)} ms): {text}")
-    activity.log("heard", f"{text}   ({secs:.1f}s of audio, speech-to-text {round((t1 - t0) * 1000)} ms)")
+    if heard is None:
+        early = audio in _heard
+        try:
+            text = await pretranscribe(audio, clip)         # usually already running since your pause began
+        finally:
+            _heard.pop(audio, None)
+        t1 = time.perf_counter()
+        if early:
+            print(f"speech-to-text started early (during your pause): only {round((t1 - t0) * 1000)} ms left to wait")
+        print(f"heard ({secs:.1f}s, {engine.name}/{config.STT_MODE}, {round((t1 - t0) * 1000)} ms): {text}")
+        if turn is not None:                                # a hands-free chat: you stopped about LIVE_END_MS before
+            print(f"you stopped -> text ready: {round((t1 - t_end) * 1000 + live_end_ms_used())} ms (clip upload)")
+        activity.log("heard", f"{text}   ({secs:.1f}s of audio, speech-to-text {round((t1 - t0) * 1000)} ms)")
+    else:
+        text, t0, t1 = heard, t_end, time.perf_counter()
+        print(f"heard ({secs:.1f}s, {engine.name} live, you stopped -> text ready {round((t1 - t0) * 1000)} ms): {text}")
+        activity.log("heard", f"{text}   ({secs:.1f}s of audio, live text ready {round((t1 - t0) * 1000)} ms "
+                              f"after you stopped)")
     vid = None
     if vid_task is not None:
         try:
@@ -467,10 +491,18 @@ async def _handle_command(ws: WebSocket, audio: bytes, t_end: float, follow_up: 
             print("voice id failed:", repr(e))
     note = (turn.note if turn else "") + (f" voice {vid:.2f}" if vid is not None else "")
     rid = None
-    try:
-        rid = recordings.save(audio, clip, text, config.SAMPLE_RATE, note.strip())
-    except Exception as e:
-        print("recording not saved:", repr(e))
+    if clip_task is None:
+        try:
+            rid = recordings.save(audio, clip, text, config.SAMPLE_RATE, note.strip())
+        except Exception as e:
+            print("recording not saved:", repr(e))
+    else:
+        async def keep(text=text, note=note):
+            try:
+                recordings.save(audio, await clip_task, text, config.SAMPLE_RATE, note.strip())
+            except Exception as e:
+                print("recording not saved:", repr(e))
+        asyncio.create_task(keep())
     if vid is not None and not voiceid.is_you(vid, secs):
         msg_ = (f'not your voice ({vid:.2f} < {voiceid.threshold_for(secs):.2f} for {secs:.1f}s) - ignored: '
                 f'"{text[:60]}"')
@@ -491,6 +523,8 @@ async def _handle_command(ws: WebSocket, audio: bytes, t_end: float, follow_up: 
         await ws.send_json({"type": "ignored", "text": "not you", "emotion": "neutral"})
         return
     _heard_you()                                  # (or voice ID is off: every sentence counts)
+    if vid is not None and turn is not None and turn.on_you:
+        turn.on_you()                             # live: that speaker label is you too
     if vid is not None and config.VOICE_ID_AUTO and text.strip():
         asyncio.get_running_loop().run_in_executor(None, voiceid.learn, audio, text)   # maybe a new sample of you
     if first_wake:
@@ -681,6 +715,9 @@ async def robot_session(ws: WebSocket, serial: str = ""):
     live_pre = True
     wc_buf, wc_task, wc_clip = None, None, b""   # wake-word double-check on the preroll (wakecheck.py)
     live_turn = None      # the latest of them (to join it with the next piece if you paused mid-sentence)
+    stream = None         # live speech-to-text for this chat (stt_stream.py), when it's on
+    seg = None            # ... turning its words into your sentences
+    held = None           # a sentence whose reply was held because you carried on talking (answered together)
     ignore_end = False    # the device's "end" after the server itself stopped a session
     # The chip may still think it's mid-chat from before (e.g. the server was restarted while it was
     # listening): it would stay stuck "recording" (solid green) and deaf to "Hey Notch". Reset it.
@@ -689,282 +726,348 @@ async def robot_session(ws: WebSocket, serial: str = ""):
     stale_end_until = time.perf_counter() + 3   # its "end" for that old chat: ignore it
     try:
         while True:
-            msg = await ws.receive()
-            if msg.get("type") == "websocket.disconnect":
-                break
-            if msg.get("bytes") is not None:
-                if samples is not None:
-                    for m in samples.feed(msg["bytes"]):
-                        print(f"[{samples.label}] {m}")
-                        await ws.send_json({"type": "samples", "text": m})
-                    if samples.done():
-                        print(f"[{samples.label}] target reached, {samples.total()} clips in {samples.dir}")
-                        await ws.send_json({"type": "stop", "text": f"done: {samples.saved_now} clips saved, "
-                                                                     f"{samples.total()} in total"})
-                        samples = None
-                        ignore_end = True
-                elif live is not None:
-                    now = time.perf_counter()
-                    global end_live, _user_speaking, _speaking_at, _not_you
-                    if end_live:                         # Haiku: that wasn't for me (or a false wake)
-                        end_live = False
-                        activity.log("session", "chat ended (that wasn't for Notch)")
-                        await ws.send_json({"type": "stop", "text": "conversation ended"})
-                        live, ignore_end = None, True
-                        continue
-                    if wc_buf is not None:                 # collecting the preroll for the wake double-check
-                        wc_buf += msg["bytes"]
-                        if len(wc_buf) >= wakecheck.CLIP_BYTES:
-                            wc_clip = bytes(wc_buf[:wakecheck.CLIP_BYTES])
-                            wc_task = asyncio.ensure_future(asyncio.to_thread(wakecheck.score, wc_clip))
-                            wc_buf = None
-                    if wc_task is not None and wc_task.done():
-                        s_ = None if wc_task.exception() else wc_task.result()
-                        wc_task = None
-                        if s_ is not None and s_ < wakecheck.threshold():
-                            print(f'wake check: not "Hey Notch" ({s_:.2f} < {wakecheck.threshold():.2f}) - back to waiting')
-                            activity.log("session", f"wake double-check said no ({s_:.2f}) - a false wake, chat ended")
-                            wakelog.note(verdict=f"double-check: not \"Hey Notch\" ({s_:.2f}), saved for review (Wake tab)")
-                            try:
-                                wakeword_samples.save_false_wake(wc_clip, heard="", score=s_)
-                            except Exception as e:
-                                print("false wake not saved:", repr(e))
+            try:
+                msg = await ws.receive()
+                if msg.get("type") == "websocket.disconnect":
+                    break
+                if msg.get("bytes") is not None:
+                    if samples is not None:
+                        for m in samples.feed(msg["bytes"]):
+                            print(f"[{samples.label}] {m}")
+                            await ws.send_json({"type": "samples", "text": m})
+                        if samples.done():
+                            print(f"[{samples.label}] target reached, {samples.total()} clips in {samples.dir}")
+                            await ws.send_json({"type": "stop", "text": f"done: {samples.saved_now} clips saved, "
+                                                                         f"{samples.total()} in total"})
+                            samples = None
+                            ignore_end = True
+                    elif live is not None:
+                        now = time.perf_counter()
+                        global end_live, _user_speaking, _speaking_at, _not_you
+                        if end_live:                         # Haiku: that wasn't for me (or a false wake)
+                            end_live = False
+                            activity.log("session", "chat ended (that wasn't for Notch)")
                             await ws.send_json({"type": "stop", "text": "conversation ended"})
                             live, ignore_end = None, True
                             continue
-                        if s_ is not None:
-                            print(f"wake check: ok ({s_:.2f})")
-                    if (desktop_bridge.parked and live_started < desktop_bridge.parked_since and not hub.busy()
-                            and not live.in_speech and not busy_thinking()):
-                        # a job is waiting for him / working on the computer: stop transcribing the room. "Hey Notch"
-                        # still starts a new chat meanwhile; the job's reply is spoken when it's done.
-                        print('live: a job is running on the computer - back to waiting for "Hey Notch"')
-                        activity.log("session", "a job is running on the computer - chat ended; "
-                                                "\"Hey Notch\" to talk meanwhile")
-                        _user_speaking = False
-                        await ws.send_json({"type": "stop", "text": "conversation ended"})
-                        live, ignore_end = None, True
-                        continue
-                    if hub.busy():                       # Notch is talking (the device sends silence then)
-                        live_last = now
-                    was_speaking = live.in_speech
-                    finished = live.feed(msg["bytes"])
-                    _user_speaking, _speaking_at = live.in_speech, now
-                    if live.in_speech and not was_speaking:
-                        warm_connections()
-                    if live.draft:
-                        preclean(live.draft)
-                        if config.EARLY_STT:
-                            pretranscribe(live.draft)
-                        live.draft = None
-                    # voice ID, live: every second of a long sentence, is the last 2 s still you? Three "no"s in a
-                    # row = someone else took over (or it's background chatter): end the sentence there. The first
-                    # sentence after "Hey Notch" is checked from 2 s and needs two: if that voice isn't his, it was a
-                    # false wake, and the green light shouldn't stay on while the room keeps talking.
-                    first_sent = live_wake and live_turns == 0
-                    if (live.in_speech and config.VOICE_ID_STREAM and voiceid.active(not first_sent)
-                            and len(live.clip) > (62 if first_sent else 78)):
-                        if vid_check is not None and vid_check.done():
-                            s_ = None if vid_check.exception() else vid_check.result()
-                            vid_check = None
-                            vid_bad = vid_bad + 1 if (s_ is not None and not voiceid.is_you(s_, 2.0)) else 0
-                            if vid_bad >= (2 if first_sent else 3):   # clear "no"s in a row, not a dip in his voice
-                                part = live.cut(len(live.clip) - 62)
-                                vid_bad = 0
-                                _heard_not_you()         # (right after a wake: a false wake, the chat ends below)
-                                print("voice id: someone else is talking - stopped listening to this sentence")
-                                activity.log("session", "someone else took over mid-sentence - cut it there")
-                                if part:
-                                    finished.append(part)
-                        elif vid_check is None and now >= vid_next:
-                            vid_next = now + 1.0
-                            vid_check = asyncio.ensure_future(asyncio.to_thread(voiceid.score,
-                                                                                b"".join(live.clip[-62:])))
-                    elif not live.in_speech:
-                        vid_check, vid_bad = None, 0
-                    for utt in finished:                 # a finished sentence (or part of one) of yours
-                        note = ""
-                        joining = live_turn is not None and live_turn.joinable(config.JOIN_WITHIN_S)
-                        lvl = speech_db(utt)
-                        if live_turns == 0 and not joining:
-                            live_ref = lvl                   # you, right after "Hey Notch": the reference level
-                        elif (live_ref is not None and config.FOLLOW_LEVEL_DB > 0 and not joining
-                              and lvl < live_ref - config.FOLLOW_LEVEL_DB):
-                            msg_ = (f"ignored a follow-up {live_ref - lvl:.0f} dB quieter than you "
-                                    f"({lvl:.0f} vs {live_ref:.0f} dB) - probably TV / someone far away")
-                            print("live:", msg_)
-                            activity.log("session", msg_)
-                            continue
-                        if joining:
-                            # you paused mid-sentence: join the pieces, drop the half-answer
-                            live_turn.cancel()
-                            utt = live_turn.audio + bytes(int(0.25 * config.SAMPLE_RATE) * 2) + utt
-                            note = "joined with the part before your pause"
-                            activity.log("session", "you paused mid-sentence - joined both parts")
-                            live_turns = max(0, live_turns - 1)
-                        t_said = time.perf_counter()
-                        live_turn = Turn(utt, note)
-                        live_turn.outer = asyncio.create_task(handle_command(
-                            ws, utt, t_said, follow_up=live_turns > 0, turn=live_turn,
-                            first_wake=live_wake and live_pre and live_turns == 0))
-                        live_turns += 1
-                    # Who keeps the chat open: YOU. The timer restarts when Notch finishes talking and when a sentence
-                    # passes as yours - not when anyone in the room says something (that kept the green light on for
-                    # minutes in a busy room). It holds while Notch is thinking or talking, and while a sentence is
-                    # still going (voice ID judges it when it ends); two "not you" sentences in a row end the chat.
-                    if _you_at > live_last:
-                        live_last = _you_at
-                    if _not_you and live_wake and _you_at < live_started:
-                        # the first voice after "Hey Notch" wasn't his: a false wake (the room woke it). Straight back
-                        # to waiting, whether or not the chip sent the wake word along (live_pre)
-                        print("live: the voice after the wake isn't yours - false wake, back to waiting for \"Hey Notch\"")
-                        activity.log("session", "the voice after \"Hey Notch\" wasn't yours (false wake) - chat ended")
-                        wakelog.note(verdict="not your voice right after the wake: a false wake", only_if_empty=True)
-                        await ws.send_json({"type": "stop", "text": "conversation ended"})
-                        live, ignore_end = None, True
-                        continue
-                    if _not_you >= 2:
-                        print("live: two sentences in a row that weren't your voice - back to waiting for \"Hey Notch\"")
-                        activity.log("session", "two sentences in a row that weren't your voice - chat ended")
-                        await ws.send_json({"type": "stop", "text": "conversation ended"})
-                        live, ignore_end = None, True
-                        continue
-                    pending = live_turn is not None and live_turn.outer is not None and not live_turn.outer.done()
-                    hold = bool(busy_thinking()) or hub.busy() or pending
-                    if live.in_speech and not hold:
-                        if live_turns > 0 and len(live.clip) * 0.032 > config.FOLLOW_MAX_S:
-                            # a TV never pauses for a reply
-                            print("live: non-stop talking after the answer - probably TV, chat ended")
-                            activity.log("session", "non-stop talking after the answer (TV?) - chat ended")
+                        if wc_buf is not None:                 # collecting the preroll for the wake double-check
+                            wc_buf += msg["bytes"]
+                            if len(wc_buf) >= wakecheck.CLIP_BYTES:
+                                wc_clip = bytes(wc_buf[:wakecheck.CLIP_BYTES])
+                                wc_task = asyncio.ensure_future(asyncio.to_thread(wakecheck.score, wc_clip))
+                                wc_buf = None
+                        if wc_task is not None and wc_task.done():
+                            s_ = None if wc_task.exception() else wc_task.result()
+                            wc_task = None
+                            if s_ is not None and s_ < wakecheck.threshold():
+                                print(f'wake check: not "Hey Notch" ({s_:.2f} < {wakecheck.threshold():.2f}) - back to waiting')
+                                activity.log("session", f"wake double-check said no ({s_:.2f}) - a false wake, chat ended")
+                                wakelog.note(verdict=f"double-check: not \"Hey Notch\" ({s_:.2f}), saved for review (Wake tab)")
+                                try:
+                                    wakeword_samples.save_false_wake(wc_clip, heard="", score=s_)
+                                except Exception as e:
+                                    print("false wake not saved:", repr(e))
+                                await ws.send_json({"type": "stop", "text": "conversation ended"})
+                                live, ignore_end = None, True
+                                continue
+                            if s_ is not None:
+                                print(f"wake check: ok ({s_:.2f})")
+                        if (desktop_bridge.parked and live_started < desktop_bridge.parked_since and not hub.busy()
+                                and not live.in_speech and not busy_thinking()):
+                            # a job is waiting for him / working on the computer: stop transcribing the room. "Hey Notch"
+                            # still starts a new chat meanwhile; the job's reply is spoken when it's done.
+                            print('live: a job is running on the computer - back to waiting for "Hey Notch"')
+                            activity.log("session", "a job is running on the computer - chat ended; "
+                                                    "\"Hey Notch\" to talk meanwhile")
+                            _user_speaking = False
                             await ws.send_json({"type": "stop", "text": "conversation ended"})
                             live, ignore_end = None, True
                             continue
-                        # someone mid-sentence: wait for it to end (it may be you), unless it's far quieter than you
-                        # (TV / across the room). Voice ID judges it when it ends, or cuts it short mid-way (above).
-                        hold = (live_ref is None or config.FOLLOW_LEVEL_DB <= 0 or
-                                speech_db(b"".join(live.clip[-31:])) >= live_ref - config.FOLLOW_LEVEL_DB)
-                    if not hold:
-                        window = (idle_window() if live_turns > 0
-                                  else config.LIVE_FIRST_S if live_wake else config.LIVE_START_S)
-                        deadline = live_last + window
-                        if _not_you == 1:                # one "not you": maybe it was him, misjudged - a little longer
-                            deadline = max(deadline, _not_you_at + NOT_YOU_GRACE_S)
-                        if now > deadline:
-                            if live_turns == 0:
-                                print("live: nobody talking, back to waiting for \"Hey Notch\"" if live_wake
-                                      else "live: nobody talking, ending the conversation")
-                                activity.log("session", "nothing said after \"Hey Notch\" - chat ended" if live_wake
-                                             else "quiet for a while - chat ended")
-                                if live_wake:
-                                    wakelog.note(verdict="nothing said after the wake (or it wasn't speech)",
-                                                 only_if_empty=True)
-                            elif _not_you:
-                                print("live: only other people talking since the answer - back to waiting")
-                                activity.log("session", "only other people talking since the answer - chat ended")
-                            else:
-                                print("live: quiet after the answer - back to waiting for \"Hey Notch\"")
-                                activity.log("session", "quiet for a while - chat ended")
+                        if hub.busy():                       # Notch is talking (the device sends silence then)
+                            live_last = now
+                        was_speaking = live.in_speech
+                        finished = live.feed(msg["bytes"])
+                        if stream is not None:
+                            stream.feed(msg["bytes"])
+                            why = stream.trouble()
+                            if why:                          # fall back to sending each sentence when it ends
+                                print(f"live stt: {why} - using clip upload for the rest of this chat")
+                                activity.log("warn", f"live speech-to-text: {why} - using clip upload for this chat")
+                                asyncio.create_task(stream.close())
+                                stream = seg = None
+                                live.set_end_ms(config.LIVE_END_MS)
+                                if held is not None:
+                                    finished.insert(0, held["audio"])
+                                    held = None
+                        _user_speaking, _speaking_at = live.in_speech, now
+                        if live.in_speech and not was_speaking:
+                            warm_connections()
+                        if live.draft:
+                            preclean(live.draft)
+                            if config.EARLY_STT and stream is None:
+                                pretranscribe(live.draft)
+                            live.draft = None
+                        # voice ID, live: every second of a long sentence, is the last 2 s still you? Three "no"s in a
+                        # row = someone else took over (or it's background chatter): end the sentence there. The first
+                        # sentence after "Hey Notch" is checked from 2 s and needs two: if that voice isn't his, it was a
+                        # false wake, and the green light shouldn't stay on while the room keeps talking.
+                        first_sent = live_wake and live_turns == 0
+                        if (live.in_speech and config.VOICE_ID_STREAM and voiceid.active(not first_sent)
+                                and len(live.clip) > (62 if first_sent else 78)):
+                            if vid_check is not None and vid_check.done():
+                                s_ = None if vid_check.exception() else vid_check.result()
+                                vid_check = None
+                                vid_bad = vid_bad + 1 if (s_ is not None and not voiceid.is_you(s_, 2.0)) else 0
+                                if vid_bad >= (2 if first_sent else 3):   # clear "no"s in a row, not a dip in his voice
+                                    part = live.cut(len(live.clip) - 62)
+                                    vid_bad = 0
+                                    _heard_not_you()         # (right after a wake: a false wake, the chat ends below)
+                                    print("voice id: someone else is talking - stopped listening to this sentence")
+                                    activity.log("session", "someone else took over mid-sentence - cut it there")
+                                    if part:
+                                        finished.append(part)
+                            elif vid_check is None and now >= vid_next:
+                                vid_next = now + 1.0
+                                vid_check = asyncio.ensure_future(asyncio.to_thread(voiceid.score,
+                                                                                    b"".join(live.clip[-62:])))
+                        elif not live.in_speech:
+                            vid_check, vid_bad = None, 0
+                        heard_live = []
+                        if stream is not None:
+                            # Soniox decides where your sentences end (it heard you finish, not just a pause); the
+                            # silence rule above is only a safety net, its pieces aren't used
+                            finished = []
+                            if (live_turn is not None and live_turn.text is not None and held is None
+                                    and not live_turn.committed and live_turn.busy()
+                                    and seg.talking_after(live_turn.t1_ms)):
+                                # you carried on before Notch said anything: hold that reply, answer it all together
+                                live_turn.cancel()
+                                held = {"text": live_turn.text, "audio": live_turn.audio}
+                                live_turns = max(0, live_turns - 1)
+                                print("live: you carried on talking - holding the reply to answer it all together")
+                                activity.log("session", "you carried on talking - held the reply, answering it all together")
+                            for sg in seg.poll():
+                                if sg.dropped:
+                                    print(f"live: ignored (other speaker): {sg.dropped}")
+                                    activity.log("ignored", f"ignored (other speaker): {sg.dropped[:200]}")
+                                if sg.ambiguous and not voiceid.active(live_turns > 0):
+                                    print(f"live: ignored (other speaker): {sg.text}")
+                                    activity.log("ignored", f"ignored (other speaker): {sg.text[:200]}")
+                                    continue
+                                u_ = stream.audio_between(sg.t0 - 250, sg.t1 + 250)
+                                t_ = sg.text
+                                n_ = ""
+                                if held is not None:
+                                    u_ = held["audio"] + bytes(int(0.25 * config.SAMPLE_RATE) * 2) + u_
+                                    t_ = f'{held["text"]} {t_}'.strip()
+                                    n_ = "joined with what you said before you carried on"
+                                    held = None
+                                t_stop = stream.wall_at(sg.t1)
+                                print(f"live stt: sentence over ({'you finished' if sg.reason == 'end' else 'only others since'}),"
+                                      f" you stopped -> text ready {round((sg.ready_at - t_stop) * 1000)} ms")
+                                heard_live.append((u_, t_, t_stop, n_, sg))
+                        for utt, text_, t_stop, note0, sg in [(u, None, None, "", None) for u in finished] + heard_live:
+                            note = note0
+                            joining = (text_ is None and live_turn is not None
+                                       and live_turn.joinable(config.JOIN_WITHIN_S))
+                            lvl = speech_db(utt)
+                            if live_turns == 0 and not joining:
+                                live_ref = lvl                   # you, right after "Hey Notch": the reference level
+                            elif (live_ref is not None and config.FOLLOW_LEVEL_DB > 0 and not joining
+                                  and lvl < live_ref - config.FOLLOW_LEVEL_DB):
+                                msg_ = (f"ignored a follow-up {live_ref - lvl:.0f} dB quieter than you "
+                                        f"({lvl:.0f} vs {live_ref:.0f} dB) - probably TV / someone far away")
+                                print("live:", msg_)
+                                activity.log("session", msg_)
+                                continue
+                            if joining:
+                                # you paused mid-sentence: join the pieces, drop the half-answer
+                                live_turn.cancel()
+                                utt = live_turn.audio + bytes(int(0.25 * config.SAMPLE_RATE) * 2) + utt
+                                note = "joined with the part before your pause"
+                                activity.log("session", "you paused mid-sentence - joined both parts")
+                                live_turns = max(0, live_turns - 1)
+                            t_said = t_stop or time.perf_counter()
+                            live_turn = Turn(utt, note)
+                            if sg is not None:
+                                live_turn.text, live_turn.t1_ms = text_, sg.t1
+                                if sg.ambiguous:
+                                    live_turn.on_you = (lambda s=sg, g=seg: g.adopt(s))
+                            live_turn.outer = asyncio.create_task(handle_command(
+                                ws, utt, t_said, follow_up=live_turns > 0, turn=live_turn,
+                                first_wake=live_wake and live_pre and live_turns == 0, heard=text_))
+                            live_turns += 1
+                        # Who keeps the chat open: YOU. The timer restarts when Notch finishes talking and when a sentence
+                        # passes as yours - not when anyone in the room says something (that kept the green light on for
+                        # minutes in a busy room). It holds while Notch is thinking or talking, and while a sentence is
+                        # still going (voice ID judges it when it ends); two "not you" sentences in a row end the chat.
+                        if _you_at > live_last:
+                            live_last = _you_at
+                        if _not_you and live_wake and _you_at < live_started:
+                            # the first voice after "Hey Notch" wasn't his: a false wake (the room woke it). Straight back
+                            # to waiting, whether or not the chip sent the wake word along (live_pre)
+                            print("live: the voice after the wake isn't yours - false wake, back to waiting for \"Hey Notch\"")
+                            activity.log("session", "the voice after \"Hey Notch\" wasn't yours (false wake) - chat ended")
+                            wakelog.note(verdict="not your voice right after the wake: a false wake", only_if_empty=True)
                             await ws.send_json({"type": "stop", "text": "conversation ended"})
                             live, ignore_end = None, True
-                elif rec is not None:
-                    rec.writeframes(msg["bytes"])        # meetings stream straight to disk
-                elif len(audio) < max_bytes:
-                    audio.extend(msg["bytes"])
-                continue
-            if msg.get("text") is None:
-                continue
+                            continue
+                        if _not_you >= 2:
+                            print("live: two sentences in a row that weren't your voice - back to waiting for \"Hey Notch\"")
+                            activity.log("session", "two sentences in a row that weren't your voice - chat ended")
+                            await ws.send_json({"type": "stop", "text": "conversation ended"})
+                            live, ignore_end = None, True
+                            continue
+                        pending = live_turn is not None and live_turn.outer is not None and not live_turn.outer.done()
+                        hold = bool(busy_thinking()) or hub.busy() or pending or (seg is not None and seg.pending())
+                        if live.in_speech and not hold:
+                            if live_turns > 0 and len(live.clip) * 0.032 > config.FOLLOW_MAX_S:
+                                # a TV never pauses for a reply
+                                print("live: non-stop talking after the answer - probably TV, chat ended")
+                                activity.log("session", "non-stop talking after the answer (TV?) - chat ended")
+                                await ws.send_json({"type": "stop", "text": "conversation ended"})
+                                live, ignore_end = None, True
+                                continue
+                            # someone mid-sentence: wait for it to end (it may be you), unless it's far quieter than you
+                            # (TV / across the room). Voice ID judges it when it ends, or cuts it short mid-way (above).
+                            hold = (live_ref is None or config.FOLLOW_LEVEL_DB <= 0 or
+                                    speech_db(b"".join(live.clip[-31:])) >= live_ref - config.FOLLOW_LEVEL_DB)
+                        if not hold:
+                            window = (idle_window() if live_turns > 0
+                                      else config.LIVE_FIRST_S if live_wake else config.LIVE_START_S)
+                            deadline = live_last + window
+                            if _not_you == 1:                # one "not you": maybe it was him, misjudged - a little longer
+                                deadline = max(deadline, _not_you_at + NOT_YOU_GRACE_S)
+                            if now > deadline:
+                                if live_turns == 0:
+                                    print("live: nobody talking, back to waiting for \"Hey Notch\"" if live_wake
+                                          else "live: nobody talking, ending the conversation")
+                                    activity.log("session", "nothing said after \"Hey Notch\" - chat ended" if live_wake
+                                                 else "quiet for a while - chat ended")
+                                    if live_wake:
+                                        wakelog.note(verdict="nothing said after the wake (or it wasn't speech)",
+                                                     only_if_empty=True)
+                                elif _not_you:
+                                    print("live: only other people talking since the answer - back to waiting")
+                                    activity.log("session", "only other people talking since the answer - chat ended")
+                                else:
+                                    print("live: quiet after the answer - back to waiting for \"Hey Notch\"")
+                                    activity.log("session", "quiet for a while - chat ended")
+                                await ws.send_json({"type": "stop", "text": "conversation ended"})
+                                live, ignore_end = None, True
+                    elif rec is not None:
+                        rec.writeframes(msg["bytes"])        # meetings stream straight to disk
+                    elif len(audio) < max_bytes:
+                        audio.extend(msg["bytes"])
+                    continue
+                if msg.get("text") is None:
+                    continue
 
-            event = json.loads(msg["text"])
-            kind = event.get("type")
-            if kind == "rtt":                        # its answer to our round-trip check (latency)
-                accounts.rtt(serial, event)
-            elif kind == "alarm_stopped":            # the timer chime was stopped on the chip
-                global _alarm_stopped_at
-                _alarm_stopped_at = time.time()
-                activity.log("session", "timer alarm stopped")
-            elif kind == "status":                   # the chip's health: firmware, Wi-Fi, uptime, muted
-                robot.from_chip(event)
-            elif kind == "muted":                    # unmuted / muted with its button
-                robot.from_chip({"muted": bool(event.get("on"))})
-            elif kind == "wake":                     # the chip heard "Hey Notch" (score, loudness, what it did)
-                wakelog.device_event(event)
-            elif kind == "wake_score":               # live score for the website's Wake tab
-                wakelog.device_score(event)
-            elif kind == "volume":                   # + / - on the chip's Serial Monitor
-                import volume
-                v = volume.step(event.get("step", 1)) if event.get("level") is None else volume.set_level(event["level"])
-                activity.log("session", f"volume {v['level']}/{v['levels']} (from the robot)")
-                if event.get("test"):
-                    volume.test()
-            elif kind == "interrupt":                # button tapped while Notch was talking
-                hub.interrupt()
-                print("interrupted")
-            elif kind == "start" and event.get("mode") == "live":
-                if not hasattr(ws_endpoint, "vad"):
-                    ws_endpoint.vad = await asyncio.to_thread(make_vad)   # load once
-                live = Turns(ws_endpoint.vad, end_ms=config.LIVE_END_MS, max_seconds=config.TURN_MAX_S)
-                live_last = time.perf_counter()
-                live_wake, live_spoke, live_turns, end_live = bool(event.get("wake")), False, 0, False
-                live_turn, _not_you, vid_check, vid_bad = None, 0, None, 0
-                live_ref = None                     # how loud you are (set by your first sentence)
-                # preroll: the chip also sent the 1.5 s before the wake (so the first sentence starts with
-                # "Hey Notch"). Without it, listening starts after the beep and there's no wake word to strip.
-                live_pre = bool(event.get("preroll", True))
-                # double-check the wake word: the first 1.5 s that arrive are the preroll (what came before the beep)
-                wc_buf = bytearray() if (live_wake and live_pre and wakecheck.ready()) else None
-                wc_task, wc_clip = None, b""
-                live_started = live_last
-                if live_wake:
-                    brain.warm_cache_now()              # cold after a break: warm Haiku's cache while he talks
-                print("live: woke up on \"Hey Notch\"" if live_wake else "live: hands-free conversation started")
-                activity.log("session", "woke up on \"Hey Notch\"" if live_wake else "hands-free chat started")
-                await ws.send_json({"type": "live", "text": "listening (hands-free)", "emotion": "listening"})
-            elif kind == "end" and live is not None:
-                live = None
-                print("live: conversation ended")
-            elif kind == "start" and event.get("mode") in ("wake_pos", "wake_neg"):
-                positive = event["mode"] == "wake_pos"
-                samples = SampleCollector("positive" if positive else "negative",
-                                          config.WAKE_TARGET if positive else config.WAKE_NEG_TARGET,
-                                          config.WAKE_PHRASE)
-                tip = ("say the wake word, pause about a second, repeat" if positive
-                       else "just let normal sound happen: talk, TV, typing (don't say the wake word)")
-                print(f"[{samples.label}] collecting {samples.target} clips -> {samples.dir}  ({tip})")
-                await ws.send_json({"type": "samples", "text": f"collecting {samples.target}: {tip}"})
-            elif kind == "end" and samples is not None:
-                print(f"[{samples.label}] stopped: {samples.saved_now} new, {samples.total()} in total")
-                await ws.send_json({"type": "samples", "text": f"stopped: {samples.saved_now} clips saved"})
-                samples = None
-            elif kind == "start" and event.get("mode") == "meeting":
-                rec_path = os.path.join(config.MEETINGS_DIR, datetime.now().strftime("meeting_%Y%m%d_%H%M%S.wav"))
-                rec = wave.open(rec_path, "wb")
-                rec.setnchannels(1)
-                rec.setsampwidth(2)
-                rec.setframerate(config.SAMPLE_RATE)
-                print(f"meeting recording -> {rec_path}")
-            elif kind == "end" and rec is not None:
-                mins = rec.getnframes() / config.SAMPLE_RATE / 60
-                rec.close()
-                rec = None
-                print(f"meeting saved ({mins:.1f} min), transcribing with {config.MEETING_PROVIDER}...")
-                await ws.send_json({"type": "meeting", "text": f"saved {mins:.1f} min, transcribing..."})
-                asyncio.create_task(finish_meeting(rec_path))
-            elif kind == "end" and time.perf_counter() < stale_end_until and live is None and rec is None:
-                pass                                 # leftover from before the server (re)started
-            elif kind == "end" and ignore_end:
-                ignore_end = False
-            elif kind == "start":
-                audio.clear()
-                warm_connections()
-            elif kind == "end":
-                try:
-                    await handle_command(ws, bytes(audio), time.perf_counter())
-                except Exception as e:     # keep the connection alive on API errors
-                    print("error:", repr(e))
-                    activity.log("error", repr(e))
-                    await ws.send_json({"type": "error", "message": str(e)})
+                event = json.loads(msg["text"])
+                kind = event.get("type")
+                if kind == "rtt":                        # its answer to our round-trip check (latency)
+                    accounts.rtt(serial, event)
+                elif kind == "alarm_stopped":            # the timer chime was stopped on the chip
+                    global _alarm_stopped_at
+                    _alarm_stopped_at = time.time()
+                    activity.log("session", "timer alarm stopped")
+                elif kind == "status":                   # the chip's health: firmware, Wi-Fi, uptime, muted
+                    robot.from_chip(event)
+                elif kind == "muted":                    # unmuted / muted with its button
+                    robot.from_chip({"muted": bool(event.get("on"))})
+                elif kind == "wake":                     # the chip heard "Hey Notch" (score, loudness, what it did)
+                    wakelog.device_event(event)
+                elif kind == "wake_score":               # live score for the website's Wake tab
+                    wakelog.device_score(event)
+                elif kind == "volume":                   # + / - on the chip's Serial Monitor
+                    import volume
+                    v = volume.step(event.get("step", 1)) if event.get("level") is None else volume.set_level(event["level"])
+                    activity.log("session", f"volume {v['level']}/{v['levels']} (from the robot)")
+                    if event.get("test"):
+                        volume.test()
+                elif kind == "interrupt":                # button tapped while Notch was talking
+                    hub.interrupt()
+                    print("interrupted")
+                elif kind == "start" and event.get("mode") == "live":
+                    if not hasattr(ws_endpoint, "vad"):
+                        ws_endpoint.vad = await asyncio.to_thread(make_vad)   # load once
+                    live = Turns(ws_endpoint.vad, end_ms=config.LIVE_END_MS, max_seconds=config.TURN_MAX_S)
+                    if stream is not None:
+                        asyncio.create_task(stream.close())
+                    stream = seg = held = None
+                    if config.STT_STREAM and config.STT_PROVIDER == "soniox" and config.SONIOX_API_KEY:
+                        stream = stt_stream.LiveStream()            # one socket for the whole chat, closed when it ends
+                        asyncio.create_task(stream.open())
+                        seg = stt_stream.Segmenter(stream, config.SPEAKER_FILTER, config.STT_OTHERS_END_MS)
+                        live.set_end_ms(config.STT_END_DELAY_MS + 1000)   # Soniox says when you've finished
+                    live_last = time.perf_counter()
+                    live_wake, live_spoke, live_turns, end_live = bool(event.get("wake")), False, 0, False
+                    live_turn, _not_you, vid_check, vid_bad = None, 0, None, 0
+                    live_ref = None                     # how loud you are (set by your first sentence)
+                    # preroll: the chip also sent the 1.5 s before the wake (so the first sentence starts with
+                    # "Hey Notch"). Without it, listening starts after the beep and there's no wake word to strip.
+                    live_pre = bool(event.get("preroll", True))
+                    # double-check the wake word: the first 1.5 s that arrive are the preroll (what came before the beep)
+                    wc_buf = bytearray() if (live_wake and live_pre and wakecheck.ready()) else None
+                    wc_task, wc_clip = None, b""
+                    live_started = live_last
+                    if live_wake:
+                        brain.warm_cache_now()              # cold after a break: warm Haiku's cache while he talks
+                    print("live: woke up on \"Hey Notch\"" if live_wake else "live: hands-free conversation started")
+                    activity.log("session", "woke up on \"Hey Notch\"" if live_wake else "hands-free chat started")
+                    await ws.send_json({"type": "live", "text": "listening (hands-free)", "emotion": "listening"})
+                elif kind == "end" and live is not None:
+                    live = None
+                    print("live: conversation ended")
+                elif kind == "start" and event.get("mode") in ("wake_pos", "wake_neg"):
+                    positive = event["mode"] == "wake_pos"
+                    samples = SampleCollector("positive" if positive else "negative",
+                                              config.WAKE_TARGET if positive else config.WAKE_NEG_TARGET,
+                                              config.WAKE_PHRASE)
+                    tip = ("say the wake word, pause about a second, repeat" if positive
+                           else "just let normal sound happen: talk, TV, typing (don't say the wake word)")
+                    print(f"[{samples.label}] collecting {samples.target} clips -> {samples.dir}  ({tip})")
+                    await ws.send_json({"type": "samples", "text": f"collecting {samples.target}: {tip}"})
+                elif kind == "end" and samples is not None:
+                    print(f"[{samples.label}] stopped: {samples.saved_now} new, {samples.total()} in total")
+                    await ws.send_json({"type": "samples", "text": f"stopped: {samples.saved_now} clips saved"})
+                    samples = None
+                elif kind == "start" and event.get("mode") == "meeting":
+                    rec_path = os.path.join(config.MEETINGS_DIR, datetime.now().strftime("meeting_%Y%m%d_%H%M%S.wav"))
+                    rec = wave.open(rec_path, "wb")
+                    rec.setnchannels(1)
+                    rec.setsampwidth(2)
+                    rec.setframerate(config.SAMPLE_RATE)
+                    print(f"meeting recording -> {rec_path}")
+                elif kind == "end" and rec is not None:
+                    mins = rec.getnframes() / config.SAMPLE_RATE / 60
+                    rec.close()
+                    rec = None
+                    print(f"meeting saved ({mins:.1f} min), transcribing with {config.MEETING_PROVIDER}...")
+                    await ws.send_json({"type": "meeting", "text": f"saved {mins:.1f} min, transcribing..."})
+                    asyncio.create_task(finish_meeting(rec_path))
+                elif kind == "end" and time.perf_counter() < stale_end_until and live is None and rec is None:
+                    pass                                 # leftover from before the server (re)started
+                elif kind == "end" and ignore_end:
+                    ignore_end = False
+                elif kind == "start":
+                    audio.clear()
+                    warm_connections()
+                elif kind == "end":
+                    try:
+                        await handle_command(ws, bytes(audio), time.perf_counter())
+                    except Exception as e:     # keep the connection alive on API errors
+                        print("error:", repr(e))
+                        activity.log("error", repr(e))
+                        await ws.send_json({"type": "error", "message": str(e)})
+            finally:
+                if stream is not None and live is None:    # the chat ended (any way): stop streaming, stop paying
+                    asyncio.create_task(stream.close())
+                    stream = seg = held = None
     except WebSocketDisconnect:
         pass
+    if stream is not None:
+        await stream.close()
     hub.disconnected(ws)
     robot.connected(bool(hub.clients))
     if wakelog.device_ws is ws:
