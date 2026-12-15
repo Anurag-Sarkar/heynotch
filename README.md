@@ -36,7 +36,7 @@ Notch/
 │   ├── desktop_bridge.py the apps connect here (/client): pairing, chat, voice; computers lend their tools
 │   ├── brief.py          morning brief, welcome back, evening recap
 │   ├── tune.py           try mic clean-up settings on a recording
-│   ├── stt/              speech-to-text services (sarvam, fish)
+│   ├── stt/              speech-to-text services (soniox, fish)
 │   └── tts/              text-to-speech services (inworld)
 │
 ├── data/                 everything Notch records or learns (created automatically)
@@ -159,5 +159,5 @@ lists (and unpairs) devices. Tokens are stored hashed in
 
 ## Switching services
 
-Set in `.env`, no code changes: `STT_PROVIDER`, `MEETING_PROVIDER` (sarvam | fish), `TTS_PROVIDER` (inworld | none).
+Set in `.env`, no code changes: `STT_PROVIDER`, `MEETING_PROVIDER` (soniox | fish), `TTS_PROVIDER` (inworld | none).
 To add a service, copy a file in `server/stt/` or `server/tts/` and register it in that folder's `__init__.py`.

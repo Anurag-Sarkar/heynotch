@@ -36,6 +36,9 @@ def _b(name, default):
 # ---------- which service does what ----------
 STT_PROVIDER = os.getenv("STT_PROVIDER", "soniox")           # what you say to Notch: soniox | fish
 MEETING_PROVIDER = os.getenv("MEETING_PROVIDER", STT_PROVIDER)  # meetings with speaker labels: soniox | fish
+_GONE_STT = {"sarvam": "soniox"}                             # removed services -> what replaced them (old .env files)
+STT_PROVIDER = _GONE_STT.get(STT_PROVIDER.strip().lower(), STT_PROVIDER)
+MEETING_PROVIDER = _GONE_STT.get(MEETING_PROVIDER.strip().lower(), MEETING_PROVIDER)
 
 # ---------- speech-to-text output ----------
 # translit = Hindi in plain Latin letters ("main theek hoon"; translit.py) | transcribe = as heard (Hindi in Devanagari)
@@ -50,9 +53,6 @@ MEETING_HPF_HZ = _f("MEETING_HPF_HZ", "150")
 MEETINGS_DIR = os.getenv("MEETINGS_DIR", "meetings")
 
 # ---------- provider details ----------
-SARVAM_API_KEY = os.getenv("SARVAM_API_KEY", "")
-SARVAM_MODEL = os.getenv("SARVAM_MODEL", "saaras:v4")
-
 SONIOX_API_KEY = os.getenv("SONIOX_API_KEY", "")
 SONIOX_RT_MODEL = os.getenv("SONIOX_RT_MODEL", "stt-rt-v6")          # real-time (chats)
 SONIOX_ASYNC_MODEL = os.getenv("SONIOX_ASYNC_MODEL", "stt-async-v6")  # files (meetings)

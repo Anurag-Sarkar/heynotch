@@ -4,7 +4,6 @@ httpx
 anthropic
 python-dotenv
 websockets
-sarvamai
 mcp
 onnxruntime
 numpy

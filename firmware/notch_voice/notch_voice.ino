@@ -1,8 +1,8 @@
 /*
-  Notch - step 1: push-to-talk voice -> server -> Sarvam -> text
+  Notch - step 1: push-to-talk voice -> server -> speech-to-text (Soniox) -> text
 
   Hold the BOOT button on the ESP32-S3, speak, release.
-  Audio streams over Wi-Fi to server.py, which sends it to Sarvam
+  Audio streams over Wi-Fi to server.py, which sends it to speech-to-text
   and prints/returns the transcript (and Haiku's reply).
 
   Hardware: ESP32-S3 (N16R8) + INMP441 I2S mic

@@ -2,7 +2,7 @@
 Notch server. Start it from the Notch folder:   python server/server.py
 Talks to the device; everything else lives in its own module:
 
-  config.py       every setting (.env)          stt/          speech-to-text providers (sarvam, fish, ...)
+  config.py       every setting (.env)          stt/          speech-to-text providers (soniox, fish, ...)
   brain.py        Haiku, tools, personality      meeting.py    meeting transcripts with speaker labels
   memory.py       remember list + life memory    claude_jobs.py  hand-off to Claude Code
   audio_dsp.py    mic clean-up                   hub.py        pushing messages + Notch's voice to the device

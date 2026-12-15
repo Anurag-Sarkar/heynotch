@@ -1,8 +1,8 @@
 """
 Hindi in Devanagari -> Hindi in plain Latin letters, the way people type Hinglish ("मैं ठीक हूँ" -> "main theek hoon").
 
-Soniox writes Hindi in Devanagari. Before it, Sarvam's "translit" mode gave Latin letters, and Haiku, the website and
-the logs are used to that, so speech-to-text output goes through latin() (config.STT_MODE = "translit", the default).
+Soniox writes Hindi in Devanagari. Notch has always worked with Hindi in Latin letters (Haiku, the website and the
+logs are used to that), so speech-to-text output goes through latin() (config.STT_MODE = "translit", the default).
 English words and anything that isn't Devanagari pass through unchanged.
 
 How: each letter has a Latin spelling; the vowel every consonant carries ("a") is dropped at the end of a word and in
