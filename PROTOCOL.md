@@ -80,7 +80,7 @@ Client → server:
 |---|---|---|
 | `ask` | `id, text, speak?` | typed message; same brain and conversation as the robot. `speak: true` = the robot also says the answer |
 | `ask_audio` | `id, audio, format: "wav", speak?` | base64 WAV, 16 kHz mono 16-bit, ≤ 30 s. Server transcribes (same speech-to-text as the robot) |
-| `voice_start` | `id` | the mic button pressed: the server opens a live speech-to-text stream for this message |
+| `voice_start` | `id` | only if `welcome.features` has `voice_stream`. The mic button pressed: the server opens a live speech-to-text stream for this message |
 | `voice_chunk` | `id, pcm` | base64 16 kHz mono 16-bit PCM, sent while he talks (about every 100-250 ms) |
 | `voice_end` | `id, speak?` | he let go: replies like `ask_audio` (`transcript`, then `answer`). A `transcript` with `error` containing "got lost" means the server lost the stream: send the whole recording as `ask_audio` with the same id |
 | `voice_cancel` | `id` | the recording was cancelled |

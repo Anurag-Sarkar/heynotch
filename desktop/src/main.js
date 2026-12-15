@@ -311,6 +311,7 @@ async function pillAsk(text, shown, snipPath) {
 // liveId: the recording was streamed while he talked (voice_start/voice_chunk): the server only needs "that's it".
 // If it lost the stream (e.g. it reconnected meanwhile), the whole recording goes as before.
 async function askAudio(b64, onHeard, liveId) {
+  if (!(conn.features || []).includes('voice_stream')) liveId = null;
   asking++;
   try {
     const id = liveId || `v${Date.now()}`;
@@ -334,7 +335,7 @@ async function askAudio(b64, onHeard, liveId) {
 
 function voiceStream(type, d) {
   const kind = { voiceStart: 'voice_start', voiceChunk: 'voice_chunk', voiceCancel: 'voice_cancel' }[type];
-  if (kind && d && d.id) conn.send({ type: kind, id: String(d.id), ...(kind === 'voice_chunk' ? { pcm: String(d.pcm || '') } : {}) });
+  if (kind && d && d.id && (conn.features || []).includes('voice_stream')) conn.send({ type: kind, id: String(d.id), ...(kind === 'voice_chunk' ? { pcm: String(d.pcm || '') } : {}) });
 }
 
 async function pillAskAudio(b64, liveId) {

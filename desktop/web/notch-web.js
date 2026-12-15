@@ -38,6 +38,8 @@
   function setState(state, error = '') { conn.state = state; conn.error = error; emit('status', status()); }
   const send = (msg) => { if (!conn.ws || conn.ws.readyState !== 1) return false; conn.ws.send(JSON.stringify(msg)); return true; };
 
+  const streams = () => (conn.features || []).includes('voice_stream');   // the server takes the mic streamed
+
   function request(msg, type, timeout = 15000) {
     return new Promise((resolve) => {
       if (conn.state !== 'connected' || !send(msg)) { resolve({ error: 'Not connected to Notch.' }); return; }
@@ -70,6 +72,7 @@
       switch (msg.type) {
         case 'welcome':
           conn.retry = 1000;
+          conn.features = Array.isArray(msg.features) ? msg.features : [];
           conn.deviceOnline = !!msg.device_online;
           conn.computers = msg.computers || [];
           conn.user = msg.user || '';
@@ -207,10 +210,10 @@
         });
       } finally { setTimeout(() => { asking--; }, 1500); }
     },
-    voiceStart: (id) => { send({ type: 'voice_start', id }); },          // the mic, streamed while you talk
-    voiceChunk: (id, pcm) => { send({ type: 'voice_chunk', id, pcm }); },
-    voiceCancel: (id) => { send({ type: 'voice_cancel', id }); },
-    voiceEnd: (id, b64) => window.notch.askAudio(b64, id),
+    voiceStart: (id) => { if (streams()) send({ type: 'voice_start', id }); },   // the mic, streamed while you talk
+    voiceChunk: (id, pcm) => { if (streams()) send({ type: 'voice_chunk', id, pcm }); },
+    voiceCancel: (id) => { if (streams()) send({ type: 'voice_cancel', id }); },
+    voiceEnd: (id, b64) => window.notch.askAudio(b64, streams() ? id : null),
     askAudio: async (b64, liveId) => {
       asking++;
       try {

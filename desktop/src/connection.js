@@ -102,6 +102,7 @@ class Connection extends EventEmitter {
       switch (msg.type) {
         case 'welcome':
           this.retry = 1000;
+          this.features = Array.isArray(msg.features) ? msg.features : [];   // e.g. voice_stream (older servers: none)
           this.deviceOnline = !!msg.device_online;
           this.computers = msg.computers || [];
           this.user = msg.user || '';

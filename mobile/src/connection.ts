@@ -567,6 +567,7 @@ export class Connection {
   private featureTimer: ReturnType<typeof setTimeout> | undefined;
   private listTimer: ReturnType<typeof setTimeout> | undefined;
   private trackTimer: ReturnType<typeof setTimeout> | undefined;
+  private features: string[] = []; // what the server says it can do (welcome)
   private voiceWavs = new Map<string, string>(); // streamed voice messages: the WAV, until the transcript comes
   private searchQ = '';
 
@@ -804,6 +805,7 @@ export class Connection {
     switch (msg.type) {
       case 'welcome': {
         this.retry = 1000;
+        this.features = Array.isArray(msg.features) ? msg.features.map(String) : [];
         const urls = this.pairing?.urls ?? [];
         if (urls.length) this.urlIndex %= urls.length;
         this.patch({
@@ -1140,7 +1142,7 @@ export class Connection {
 
   /** The mic button, streamed while he talks: the server has the words the moment he lets go. Returns the id. */
   voiceStart(): string | null {
-    if (!this.connected) return null;
+    if (!this.connected || !this.features.includes('voice_stream')) return null; // older servers: the whole clip
     const id = this.newAskId();
     return this.send({ type: 'voice_start', id }) ? id : null;
   }

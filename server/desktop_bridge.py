@@ -1211,7 +1211,8 @@ async def client_ws(ws: WebSocket):
                  + (f" ({c.platform}, {len(c.tools)} tools)" if c.tools else ""))
     await c.send({"type": "welcome", "name": c.name, "device_online": _device_online(), "user": config.USER_NAME,
                   "computers": computers(), "device_id": c.device_id, "volume": volume.info(),
-                  "robot": robot.info(), "quiet": alerts.state(), "at_computer": _at_name})
+                  "robot": robot.info(), "quiet": alerts.state(), "at_computer": _at_name,
+                  "features": ["voice_stream"]})          # the mic button may stream (voice_start below)
     pinger = asyncio.create_task(_pinger(c))
     try:
         while True:
