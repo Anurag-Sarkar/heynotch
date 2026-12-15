@@ -851,9 +851,9 @@ async def robot_session(ws: WebSocket, serial: str = ""):
                                     print(f"live: ignored (other speaker): {sg.dropped}")
                                     activity.log("ignored", f"ignored (other speaker): {sg.dropped[:200]}")
                                 if sg.ambiguous and not voiceid.active(live_turns > 0):
-                                    print(f"live: ignored (other speaker): {sg.text}")
-                                    activity.log("ignored", f"ignored (other speaker): {sg.text[:200]}")
-                                    continue
+                                    # Soniox sometimes relabels the same voice mid-chat: with no voice profile to
+                                    # check against, keep it rather than drop words that may be his
+                                    print(f"live: a new speaker label, no voice ID to check it - kept: {sg.text}")
                                 u_ = stream.audio_between(sg.t0 - 250, sg.t1 + 250)
                                 t_ = sg.text
                                 n_ = ""
