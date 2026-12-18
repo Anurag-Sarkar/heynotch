@@ -558,7 +558,9 @@ def history(limit: int = 50) -> list:
     return out[-max(1, min(int(limit or 50), 200)):]
 
 
-async def _answer(c: Client, msg: dict, text: str, images: list | None = None):
+async def _answer(c: Client, msg: dict, text: str, images: list | None = None, spoken: bool = False):
+    """spoken: he SAID it (the mic in the app). Asked by voice on a computer, the robot says the answer out loud too:
+    talking to Notch always gets Notch's voice, whichever mic heard it (typing stays quiet)."""
     import brain
     import brief
     import hub
@@ -574,7 +576,7 @@ async def _answer(c: Client, msg: dict, text: str, images: list | None = None):
     activity.log("notch", f"[{emotion}] {reply}")
     await c.send({"type": "answer", "id": msg.get("id"), "emotion": emotion, "text": reply,
                   "tools": list(dict.fromkeys(brain.last_tools))})
-    if msg.get("speak") and hub.clients and reply:
+    if (msg.get("speak") or (spoken and c.kind == "desktop")) and hub.clients and reply:
         asyncio.create_task(hub.speak(reply))
 
 
@@ -672,7 +674,7 @@ async def _heard_message(c: Client, msg: dict, text: str):
     if not text:
         await c.send({"type": "answer", "id": msg.get("id"), "error": "I didn't catch anything. Try again?"})
         return
-    await _answer(c, msg, text)
+    await _answer(c, msg, text, spoken=True)
 
 
 async def _ask_audio(c: Client, msg: dict):

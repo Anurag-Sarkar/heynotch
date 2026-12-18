@@ -155,6 +155,12 @@ module.exports.run = async ({ app, win, settings, conn, runTool, state, pill, dr
     check('a tool on this computer turns captions on', pill.s.ex.visible && pill.s.ex.computer);
     pill.toolEnd('t1', 'open', { ok: true });
     pill.reply('[happy] Playing.');
+    pill.heard('tell me a joke', 'voice');
+    pill.reply('[playful] Why did the robot go on a diet? Too many bytes!');
+    check('normal talk right after a job stays off the screen', !pill.s.ex.visible);
+    pill.heard('and another one', 'voice');
+    pill.reply('[playful] Fine, one more.');
+    check('...and keeps staying off it', !pill.s.ex.visible);
     pill.lastComputer = 0;
     pill.heard('what time is it', 'phone');
     pill.reply('[happy] Five past ten.');

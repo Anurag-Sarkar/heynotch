@@ -13,7 +13,10 @@ const {
 const sys = require('./sys');
 const P = require('./tools/paths');
 
-const FOLLOW_MS = 60 * 1000;          // after a computer job, the next minute of talk is captioned too
+// Only computer talk shows here: a tool running on this computer, or a question that mentions it. The one follow-up
+// that shows too is his ANSWER when Notch asked him something about it ("Which photos?"), within a minute.
+// Normal talk after a job stays on the robot (it never chains: that kept every chat on screen after one job).
+const FOLLOW_MS = 60 * 1000;
 const SESSION_MS = 3 * 60 * 1000;     // a chat typed in the notch stays open this long after the last message
 // The window is always this wide (the widest the pill gets, 384, plus its curved shoulders) and only its height
 // changes. Moving or resizing a window sideways makes macOS show the old picture at the new spot for a frame, and
@@ -90,7 +93,8 @@ class Pill {
       focus: 0,                          // bumped to put the cursor in the text box
       connected: false,
     };
-    this.lastComputer = 0;
+    this.lastComputer = 0;               // when the last computer talk ended...
+    this.lastAsked = false;              // ...and whether Notch's reply asked him something (then his answer shows)
     this.open = [];                      // questions still waiting for their reply
     this.inMeeting = false;
     this.held = false;
@@ -363,10 +367,12 @@ class Pill {
     if (!heard) return null;
     const cur = this.s.ex;
     const busy = cur && cur.computer && !cur.done;
-    const follow = Date.now() - this.lastComputer < FOLLOW_MS;
+    const follow = this.lastAsked && Date.now() - this.lastComputer < FOLLOW_MS;
+    const words = COMPUTER_WORDS.test(heard);
     const ex = { id: this.n++, heard, reply: '', source, at: Date.now(), computer: source === 'here', steps: [],
-      thinking: true, done: false, visible: false };
-    ex.visible = this.showFor(ex, COMPUTER_WORDS.test(heard) || follow);
+      thinking: true, done: false, visible: false, words };
+    ex.visible = this.showFor(ex, words || follow);
+    if (follow && source !== 'here') this.lastAsked = false;      // that was his answer: the window is used up
     this.open.push(ex);
     if (this.open.length > 8) this.open.shift();
     if (busy && source !== 'here') { this.push(); return ex; }   // the job on screen stays on screen
@@ -416,7 +422,10 @@ class Pill {
       this.push();
       return;
     }
-    if (ex.computer || ex.visible) this.lastComputer = Date.now();     // a captioned talk: the next minute is too
+    if (ex.computer || ex.words) {           // computer talk: if Notch asked him something, his answer shows too
+      this.lastComputer = Date.now();
+      this.lastAsked = /\?\s*(\(.*\))?\s*$/.test(reply);
+    }
     this.remember(ex);
     if (!ex.visible) {
       if (readable(reply) && this.captions() !== 'never' && this.userActive()) this.s.dot = true;
