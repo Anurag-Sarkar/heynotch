@@ -20,6 +20,7 @@ import mcp_client
 import activity
 import memory
 import voices
+import body
 import tool_picker
 import desktop_bridge
 import brief
@@ -56,7 +57,8 @@ Answer only what he just asked. Don't bring up earlier topics or open questions 
 @@PERSONALITY@@
 @@VOICE@@
 Start every reply with exactly one emotion tag in square brackets, chosen from: {", ".join(EMOTIONS)}.
-Example: [happy] Done, it's on your list."""
+Example: [happy] Done, it's on your list.
+When he's wrapping up rather than asking anything ("thanks", "thank you", "good job", "nice", "okay, that's good enough for now", "that's all", "cool, done"), answer with a few words at most, or nothing, and put [done] right after the emotion tag: you stop listening until he says "Hey Notch" again. Examples: [happy] [done] Anytime, boss! or just [happy] [done]. Don't add updates or questions to these."""
 
 
 def persona() -> str:
@@ -77,6 +79,7 @@ class TagFilter:
         self._out, self.on_emotion = on_text, on_emotion
         self.on_text = self._emit
         self.buf, self.done, self.ignored, self.after_mood = "", False, False, False
+        self.wrap = False                  # [done]: he's wrapping up, the chat ends after this reply
         self._pend, self._cut = "", False
 
     def _emit(self, t: str):
@@ -117,6 +120,11 @@ class TagFilter:
             if tag == "ignore":
                 self.ignored = True
                 return
+            if tag == "done":                               # he's wrapping up: never spoken, ends the chat
+                self.wrap, self.buf = True, rest
+                if rest.strip():
+                    self.feed("")
+                return
             if tag in EMOTIONS and self.on_emotion:
                 self.on_emotion(tag)
             if tag in EMOTIONS and not self.after_mood:     # an [ignore] may still follow the mood
@@ -135,6 +143,8 @@ class TagFilter:
 
 
 IGNORE_RE = re.compile(r"\s*(\[\w+\]\s*)?\[ignore\]", re.I)
+DONE_RE = re.compile(r"\[done\]\s*", re.I)
+last_done = False      # the last reply had [done]: he wrapped up, so the chat ends after it (server.py)
 
 FOLLOW_UP_NOTE = (
     "\n\nNOTE: he did not say \"Hey Notch\" before this. It was heard in the few seconds after your last answer, "
@@ -188,7 +198,7 @@ current_turn = contextvars.ContextVar("current_turn", default=None)   # server.T
 
 def tools(app_tools: list) -> list:
     # app_tools: connected apps' tools Haiku should see now (picked by tool_picker.py)
-    t = [*memory.TOOLS, *reminders.TOOLS, *watches.TOOLS, *automations.TOOLS, *voices.TOOLS, desktop_bridge.PAIR_TOOL,
+    t = [*memory.TOOLS, *reminders.TOOLS, *watches.TOOLS, *automations.TOOLS, *voices.TOOLS, *body.TOOLS, desktop_bridge.PAIR_TOOL,
          *[_send_note(x) for x in app_tools]]
     if config.WEB_SEARCH:
         t.insert(0, {
@@ -224,7 +234,7 @@ ACKS = {
 }
 GENERIC_ACKS = ["One sec.", "On it, boss.", "Let me check.", "Give me a moment."]  # pre-recorded at startup
 QUIET_TOOLS = {"remember", "list_remembered", "remove_remembered", "update_memory", "forget", *reminders.NAMES, *watches.NAMES, *automations.NAMES,
-               tool_picker.LOAD_TOOL, tool_picker.SEARCH_TOOL["name"], *voices.NAMES,
+               tool_picker.LOAD_TOOL, tool_picker.SEARCH_TOOL["name"], *voices.NAMES, *body.NAMES,
                desktop_bridge.PAIR_TOOL["name"]}  # instant, no ack
 
 
@@ -474,6 +484,10 @@ async def handle_tool(name: str, args: dict) -> str:
     if name == desktop_bridge.PAIR_TOOL["name"]:
         activity.log("tool", "make_pairing_code (a new phone or computer)")
         return desktop_bridge.pairing_code_for_voice()
+    if name in body.NAMES:
+        out = await body.run_tool(name, args)
+        activity.log("tool", f"{name} -> {out[:120]}")
+        return out
     if name in voices.NAMES:
         out = await voices.run_tool(name, args)
         activity.log("tool", f"{name} {activity.short(args, 100)} -> {out[:200]}")
@@ -714,6 +728,10 @@ async def _reply(text: str, on_ack=None, on_text=None, on_emotion=None, follow_u
     raw = raw.split(RECORD_MARK, 1)[0].rstrip() if RECORD_MARK in raw else raw     # never his to read
     if IGNORE_RE.match(raw):                      # not meant for Notch: no answer, not remembered
         return "ignore", ""
+    global last_done
+    last_done = bool(DONE_RE.search(raw[:40]))   # he wrapped up ("thanks", "good enough for now")
+    if last_done:
+        raw = DONE_RE.sub("", raw, count=1)
     history.append({"role": "user", "content": text + (" (with a picture from his screen)" if pics else "")})
     # Keep a short record of the tools that really ran. The history only holds the spoken text, so without this,
     # in the next turn Haiku saw "Homing sent to KL-P05" with no sign of the call and "corrected" itself

@@ -400,6 +400,24 @@ async def announce(fact: str, kind: str = "update", source: str = ""):
 
 
 _last_muse = 0.0
+import body
+body.end_chat = lambda: _end_live_chat()
+
+
+# the activity pack (life_pack.json: what the robot does on its own, with its props). data/life_pack.json, if there,
+# replaces the one that comes with the code. The robot gets its fingerprint on sign-in and downloads it when it changed.
+def _life_pack_path() -> str:
+    own = config.DATA_DIR / "life_pack.json"
+    return str(own) if own.exists() else os.path.join(os.path.dirname(os.path.abspath(__file__)), "life_pack.json")
+
+
+def life_pack_hash() -> str:
+    import hashlib
+    try:
+        with open(_life_pack_path(), "rb") as f:
+            return hashlib.sha1(f.read()).hexdigest()[:12]
+    except OSError:
+        return ""
 
 
 async def muse(event: dict):
@@ -664,6 +682,9 @@ async def _handle_command(ws: WebSocket, audio: bytes, t_end: float, follow_up: 
             print(f"notch [{emotion}]: {reply}")
             activity.log("notch", f"[{emotion}] {reply}   (thinking {round((t2 - t1) * 1000)} ms"
                          + (f", tools: {', '.join(brain.last_tools)})" if brain.last_tools else ")"))
+            if brain.last_done:                       # he wrapped up ("thanks", "good enough"): stop listening now
+                end_live = True                       # (outside a hands-free chat this does nothing: the next one resets it)
+                activity.log("session", "he wrapped up - chat ended")
             await ws.send_json({"type": "reply", "text": reply, "emotion": emotion,
                                 "timings_ms": {"stt": round((t1 - t0) * 1000), "brain": round((t2 - t1) * 1000)}})
             if not utter.count:                         # nothing was streamed (e.g. empty text): say it now
@@ -711,6 +732,13 @@ async def ws_endpoint(ws: WebSocket):
     await robot_session(ws)
 
 
+@app.get("/robot/life.json")
+async def robot_life_pack():
+    """The activity pack the robots play (props + timelines; nothing private in it)."""
+    from fastapi.responses import FileResponse
+    return FileResponse(_life_pack_path(), media_type="application/json")
+
+
 @app.websocket("/robot")
 async def robot_endpoint(ws: WebSocket):
     # Robots with the account firmware: each signs a challenge with its own key, and only a sold + claimed robot of
@@ -733,6 +761,9 @@ async def robot_session(ws: WebSocket, serial: str = ""):
     robot.connected(True)
     wakelog.device_ws, wakelog.streaming = ws, False
     await ws.send_json(config.device_config())        # wake-word settings from the website
+    h = life_pack_hash()
+    if h:
+        await ws.send_json({"type": "life_pack", "hash": h})   # the robot downloads /robot/life.json if it changed
     await hub.connected(ws)
     max_bytes = int(stt.get(config.STT_PROVIDER).max_seconds * config.SAMPLE_RATE * 2)
     audio = bytearray()
@@ -1020,6 +1051,13 @@ async def robot_session(ws: WebSocket, serial: str = ""):
                     activity.log("session", f"volume {v['level']}/{v['levels']} (from the robot)")
                     if event.get("test"):
                         volume.test()
+                elif kind == "dance_result":             # after "dance": it heard a song (dancing) or none came
+                    if event.get("result") == "no_music":
+                        asyncio.create_task(announce(
+                            "No music played in the half minute after he asked you to dance, so you didn't dance. "
+                            "Tell him to ask again once a song is playing.", "dance: no music heard"))
+                    else:
+                        activity.log("session", "dancing to the music")
                 elif kind == "muse":                     # the robot is idle: maybe a line of its own (life.h)
                     asyncio.create_task(muse(event))
                 elif kind == "interrupt":                # button tapped while Notch was talking
