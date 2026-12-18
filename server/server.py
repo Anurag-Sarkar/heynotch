@@ -1054,7 +1054,7 @@ async def robot_session(ws: WebSocket, serial: str = ""):
                 elif kind == "dance_result":             # after "dance": it heard a song (dancing) or none came
                     if event.get("result") == "no_music":
                         asyncio.create_task(announce(
-                            "No music played in the half minute after he asked you to dance, so you didn't dance. "
+                            "No music played in the time after he asked you to dance, so you didn't dance. "
                             "Tell him to ask again once a song is playing.", "dance: no music heard"))
                     else:
                         activity.log("session", "dancing to the music")

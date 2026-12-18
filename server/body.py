@@ -4,14 +4,14 @@ dances to the beat it hears, so it needs music). As soon as it hears a song it d
 tells the server ({"type":"dance_result","result":"no_music"}) and Notch says so.
 """
 
-DANCE_WAIT_S = 30
+DANCE_WAIT_S = 45       # counted on the robot from when Notch has finished saying "okay" (so you have time to put a song on)
 end_chat = None          # set by server.py: ends the open hands-free chat, so the music isn't sent off as talk
 
 TOOLS = [
     {
         "name": "dance",
         "description": "Dance on the robot: its head bobs and sways to the beat and its eyes bounce. It dances to "
-                       "music it hears, so it listens for a song for about 30 seconds and starts the moment one "
+                       "music it hears, so it listens for a song for about 45 seconds and starts the moment one "
                        "plays (if none does, it says so by itself). Use it whenever he asks you to dance. Reply "
                        "with one short excited line like \"Okay! Put a song on and I'll dance\". Never say you "
                        "can't dance or can't hear music.",
