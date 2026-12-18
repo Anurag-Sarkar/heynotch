@@ -321,6 +321,31 @@ def split_emotion(raw: str) -> tuple[str, str]:
     return "neutral", raw.strip()
 
 
+def _untagged(t: str) -> str:
+    """The words alone: emotion and [done] tags taken out."""
+    return re.sub(r"\[(\w+)\]\s*", lambda m: "" if m.group(1).lower() in EMOTIONS or m.group(1).lower() == "done"
+                  else m.group(0), t).strip()
+
+
+def _join_said(pieces: list) -> str:
+    """One answer from its parts: the words said before a tool call ("Okay! Put a song on"), then after it.
+    One emotion tag in front (the first one), [done] kept if any part had it, the other tags dropped."""
+    pieces = [p.strip() for p in pieces if p and p.strip()]
+    if len(pieces) <= 1:
+        return pieces[0] if pieces else ""
+    emo, done, words = None, False, []
+    for p in pieces:
+        m = re.match(r"\s*\[(\w+)\]", p)
+        if emo is None and m and m.group(1).lower() in EMOTIONS:
+            emo = m.group(1).lower()
+        if DONE_RE.search(p[:40]):
+            done = True
+        w = _untagged(p)
+        if w:
+            words.append(w)
+    return (f"[{emo}] " if emo else "") + ("[done] " if done else "") + " ".join(words)
+
+
 # Sending a message in your name needs your spoken OK first: the first call only asks, the same call in your
 # NEXT reply sends. (Also stops a message that someone sent you from making Notch send something on its own.)
 SEND_TOOLS = ("whatsapp__send",)
@@ -649,6 +674,8 @@ async def _reply(text: str, on_ack=None, on_text=None, on_emotion=None, follow_u
     # built once per answer: Haiku's thinking is tied to the exact instructions, and these contain the time
     # (a reply that crossed a minute boundary used to fail with "Invalid signature in thinking block")
     system = system_prompt(apps, follow_up)
+    said: list = []        # words already spoken in earlier steps (before a tool call): part of the answer too
+    last_round: list = []  # the tools of the latest step that used any
     for _ in range(10):  # tool-use loop
         args = dict(model=config.HAIKU_MODEL, max_tokens=config.MAX_TOKENS, system=system, tools=tools(app_tools),
                     messages=messages, extra_body=_speed())
@@ -669,7 +696,12 @@ async def _reply(text: str, on_ack=None, on_text=None, on_emotion=None, follow_u
             if msg.stop_reason == "max_tokens":
                 truncated = True
                 break
-        last_tools.extend(b.name for b in msg.content if b.type in ("tool_use", "server_tool_use"))
+        step_tools = [b.name for b in msg.content if b.type in ("tool_use", "server_tool_use")]
+        last_tools.extend(step_tools)
+        if step_tools:
+            last_round = step_tools
+        if msg.stop_reason in ("pause_turn", "tool_use"):
+            said.append("".join(b.text for b in msg.content if b.type == "text"))
         if msg.stop_reason == "pause_turn":          # long web search: let it continue
             messages.append({"role": "assistant", "content": msg.content})
             continue
@@ -691,12 +723,15 @@ async def _reply(text: str, on_ack=None, on_text=None, on_emotion=None, follow_u
             results.append({"type": "tool_result", "tool_use_id": b.id, "content": out})
         messages.append({"role": "user", "content": results})
 
-    raw = "".join(b.text for b in msg.content if b.type == "text").strip()
-    if truncated and not raw:
+    raw = "".join(b.text for b in msg.content if b.type == "text").strip() if msg.stop_reason not in ("pause_turn", "tool_use") else ""
+    if truncated and not _untagged(raw):
         raw = "[sad] I got cut off before finishing, so nothing was changed. Try asking in smaller steps."
         if on_text:
             on_text(raw.split("]", 1)[1])
-    if not raw and last_tools:
+    # Nothing said after the tools: ask for a one-line report, unless it already said it all before a quick tool
+    # ("Okay! Put a song on" + dance: that WAS the answer, a report would only repeat it)
+    covered = any(_untagged(p) for p in said) and last_round and all(t in QUIET_TOOLS for t in last_round)
+    if not _untagged(raw) and last_tools and not covered:
         # Haiku used tools but ended without saying anything (or ran out of steps): make it report back,
         # so you always hear whether it worked
         activity.log("warn", "no spoken answer after tools - asking Haiku for a one-line report")
@@ -722,6 +757,7 @@ async def _reply(text: str, on_ack=None, on_text=None, on_emotion=None, follow_u
                    "[neutral] I ran " + ", ".join(dict.fromkeys(last_tools)) + ", but got no clear answer. Check the activity page.")
             if on_text:
                 on_text(raw.split("]", 1)[1])
+    raw = _join_said([*said, raw])         # everything it said this turn, in order (not just the last step)
     activity.add_spend(spent)
     activity.log("cost", f"this answer: ${spent:.4f} = about Rs {spent * 88:.2f}  ({calls} Haiku call"
                  f"{'s' if calls > 1 else ''}: " + " | ".join(tok) + ")")
