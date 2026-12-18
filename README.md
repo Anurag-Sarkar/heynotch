@@ -37,7 +37,7 @@ Notch/
 │   ├── brief.py          morning brief, welcome back, evening recap
 │   ├── tune.py           try mic clean-up settings on a recording
 │   ├── stt/              speech-to-text services (soniox, fish)
-│   └── tts/              text-to-speech services (inworld)
+│   └── tts/              text-to-speech (Fish Audio)
 │
 ├── data/                 everything Notch records or learns (created automatically)
 │   ├── memory/           remember_list.txt, notch_memory.md, changes.log, history.json
@@ -159,5 +159,6 @@ lists (and unpairs) devices. Tokens are stored hashed in
 
 ## Switching services
 
-Set in `.env`, no code changes: `STT_PROVIDER`, `MEETING_PROVIDER` (soniox | fish), `TTS_PROVIDER` (inworld | none).
+Set in `.env`, no code changes: `STT_PROVIDER`, `MEETING_PROVIDER` (soniox | fish), `TTS_PROVIDER` (fish | none;
+none turns speaking off). Notch's voice is Fish Audio: pick the voice in the apps or on the admin page's Voice page.
 To add a service, copy a file in `server/stt/` or `server/tts/` and register it in that folder's `__init__.py`.

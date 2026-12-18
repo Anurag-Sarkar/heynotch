@@ -6,7 +6,7 @@ Talks to the device; everything else lives in its own module:
   brain.py        Haiku, tools, personality      meeting.py    meeting transcripts with speaker labels
   memory.py       remember list + life memory    claude_jobs.py  hand-off to Claude Code
   audio_dsp.py    mic clean-up                   hub.py        pushing messages + Notch's voice to the device
-  tts/            text-to-speech providers (inworld, ...)
+  tts/            text-to-speech (Fish Audio)
   wakeword_samples.py   collects your own wake-word clips for training
   mcp_store.py + web_admin.py   the "Connected apps" page at http://localhost:8765/mcp
   desktop_bridge.py   the phone app and Notch Desktop connect at /client (pairing, chat; computers lend their tools)
@@ -97,6 +97,9 @@ async def _start_whatsapp():
 @app.on_event("startup")
 async def warm_up():
     voices.load_settings()                                   # voice / volume you picked last time
+    if config.TTS_GONE:                                      # an old .env still names a voice service that was removed
+        print(f"voice: TTS_PROVIDER={config.TTS_GONE} was removed, using {config._GONE_TTS[config.TTS_GONE]} instead "
+              f"(change TTS_PROVIDER in .env)")
     asyncio.create_task(hub.prepare(brain.GENERIC_ACKS))   # so "one sec" plays instantly
     mcp_client.sync()                                        # connect to apps in the background now
     asyncio.create_task(_load_vad())                         # hands-free voice detector, ready before you need it

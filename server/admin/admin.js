@@ -434,9 +434,9 @@ async function showJob(id) {
 // ---------------- Settings ----------------
 
 const SET = { fields: {}, dirty: false, advanced: store.get('adminAdvanced', '0') === '1' };
-// Notch speaks with Fish Audio (fixed): the Inworld knobs and the voice service choice are gone; the voice itself and
-// how it sounds are on the Voice page. Rarely touched tuning knobs only show with "Show advanced settings".
-const SET_GONE = new Set(['tts_provider', 'voice', 'voice_model', 'temperature', 'fish_voice', 'fish_model_custom',
+// Notch speaks with Fish Audio (fixed): the voice service choice is hidden; the voice itself and how it sounds are on
+// the Voice page. Rarely touched tuning knobs only show with "Show advanced settings".
+const SET_GONE = new Set(['tts_provider', 'fish_voice', 'fish_model_custom',
   'fish_model', 'fish_latency', 'fish_prebuffer_ms', 'speed', 'expressive', 'volume_db', 'robot_muted']);
 const SET_ADVANCED = new Set(['welcome_after_bye_min', 'welcome_back_hours', 'effort', 'keep_warm', 'stt_provider', 'noise_suppress',
   'noise_keep', 'dereverb', 'clarity_db', 'level_target_db', 'hpf_hz', 'lpf_hz', 'gate', 'early_stt', 'turn_max_s', 'live_first_s',

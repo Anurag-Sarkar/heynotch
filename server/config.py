@@ -69,16 +69,16 @@ FISH_API_KEY = os.getenv("FISH_API_KEY", "")
 FISH_STT_MODEL = os.getenv("FISH_STT_MODEL", "transcribe-2-pro")
 
 # ---------- text-to-speech (Notch's voice) ----------
-TTS_PROVIDER = os.getenv("TTS_PROVIDER", "inworld")         # inworld | fish | none
+TTS_PROVIDER = os.getenv("TTS_PROVIDER", "fish")            # fish | none (none = Notch doesn't speak)
+_GONE_TTS = {"inworld": "fish"}                              # removed voices -> what replaced them (old .env / settings.json)
+TTS_GONE = TTS_PROVIDER.strip().lower() if TTS_PROVIDER.strip().lower() in _GONE_TTS else ""   # noted at start-up
+TTS_PROVIDER = _GONE_TTS.get(TTS_PROVIDER.strip().lower(), TTS_PROVIDER)
 FISH_TTS_MODEL = os.getenv("FISH_TTS_MODEL", "s3-pro")  # s3-pro (paid, best) | s2.1-pro-free (free, fair use) | s2.1-pro | drama-3
 FISH_VOICE = os.getenv("FISH_VOICE", "9a9cf47702da476aa4629e2506d4a857")  # voice id from fish.audio ("Energetic Male")
 # always send a voice id: without one Fish may not keep the same voice from one sentence to the next
 FISH_MODEL_CUSTOM = os.getenv("FISH_MODEL_CUSTOM", "")       # any Fish model name; overrides FISH_TTS_MODEL when set
 FISH_LATENCY = os.getenv("FISH_LATENCY", "low")               # low = fastest start (paid models) | balanced | normal = best quality
 FISH_PREBUFFER_MS = int(os.getenv("FISH_PREBUFFER_MS", "400"))  # hold this much audio before playing (stops choppy voice)
-INWORLD_API_KEY = os.getenv("INWORLD_API_KEY", "")
-INWORLD_VOICE = os.getenv("INWORLD_VOICE", "Ashley")
-INWORLD_MODEL = os.getenv("INWORLD_MODEL", "inworld-tts-2-flash")   # inworld-tts-2 (expressive, follows directions) | inworld-tts-2-flash (cheapest, fastest)
 # ---------- personality (website: Settings -> Personality) ----------
 PERSONALITY = os.getenv("PERSONALITY", "playful")      # see PERSONALITIES below, or "custom"
 PERSONALITY_CUSTOM = os.getenv("PERSONALITY_CUSTOM", "")  # your own description, used when PERSONALITY=custom
@@ -116,13 +116,13 @@ EXPRESSIVE = _b("EXPRESSIVE", "0")                            # lively voice: Ha
 
 
 def voice_cues() -> bool:
-    """Does the current voice act out [bracket] cues? (Fish S2/S3, Inworld TTS-2)"""
-    return TTS_PROVIDER == "fish" or (TTS_PROVIDER == "inworld" and "flash" not in INWORLD_MODEL)
+    """Does the current voice act out [bracket] cues? (Fish S2/S3: yes; speaking off: no)"""
+    return TTS_PROVIDER == "fish"
 
 
 def tone_rule() -> str:
     """He asks for a delivery ('say it sadly', 'in a sexy voice'): act it out, whatever the usual personality."""
-    cues = TTS_PROVIDER == "fish" or (TTS_PROVIDER == "inworld" and "flash" not in INWORLD_MODEL)
+    cues = voice_cues()
     how = ("put matching voice cues in square brackets at the start of each sentence, e.g. [sad] [voice "
            "breaking], [whispering], [angry] [shouting], [scared], [sultry] [breathy] [seductive], [sarcastic], "
            "[sleepy]; the voice engine acts them out" if cues else
@@ -134,32 +134,20 @@ def tone_rule() -> str:
 
 
 def voice_style_rule() -> str:
-    if not EXPRESSIVE:
+    if not EXPRESSIVE or TTS_PROVIDER != "fish":             # plain voice, or speaking is off
         return tone_rule()
     base = ("Speak with real ups and downs in energy (genuinely excited for good news, softer for bad news). "
             "Punctuation shapes the voice, so use ! and ? and commas for rhythm.")
-    if TTS_PROVIDER == "fish":
-        # Fish S2/S3 read [square bracket] cues for emotion, with no extra delay (S1 used (round) ones: tts/fish.py
-        # converts them if that model is picked)
-        return (base + " Your voice engine follows emotion cues: begin EACH sentence with one or two short cues in "
-                "square brackets, lowercase, describing how to say it, e.g. [excited], [happy], [playful], "
-                "[curious], [proud], [softly], [warm], [surprised]. You may add [laughing] or [sigh] where natural, "
-                "at most once. Example: [happy] [excited] Done, it's on your list! [playful] Anything else, boss?\n"
-                + tone_rule())
-    if "flash" in INWORLD_MODEL:
-        return (base + " You may add [laugh] or [sigh] (in square brackets) where it fits naturally, at most once.\n"
-                + tone_rule())
-    return (base + " Your voice engine follows delivery directions: after the emotion tag, begin EACH sentence with a "
-            "short direction in square brackets, lowercase, no punctuation, describing how to say it, e.g. "
-            "[excited and upbeat], [warm and playful], [proud and cheerful], [curious], [softly and kindly], "
-            "[barely containing excitement]. You may add [laugh] or [sigh] where natural, at most once. "
-            "Example: [happy] [excited and upbeat] Done, it's on your list! [playful] Anything else, boss?\n"
+    # Fish S2/S3 read [square bracket] cues for emotion, with no extra delay (S1 used (round) ones: tts/fish.py
+    # converts them if that model is picked)
+    return (base + " Your voice engine follows emotion cues: begin EACH sentence with one or two short cues in "
+            "square brackets, lowercase, describing how to say it, e.g. [excited], [happy], [playful], "
+            "[curious], [proud], [softly], [warm], [surprised]. You may add [laughing] or [sigh] where natural, "
+            "at most once. Example: [happy] [excited] Done, it's on your list! [playful] Anything else, boss?\n"
             + tone_rule())
 TTS_SAMPLE_RATE = int(os.getenv("TTS_SAMPLE_RATE", "24000"))  # 24000 = clearer s/t/sh sounds than 16000
 TTS_HPF_HZ = _f("TTS_HPF_HZ", "180")                         # cut bass a small speaker can't play (0 = off)
 TTS_SPEED = _f("TTS_SPEED", "1.3")                           # 0.5 - 1.5 (1.0 = normal pace)
-TTS_TEMPERATURE = _f("TTS_TEMPERATURE", "1.4")               # flash voice: 1 = normal, up to 2 = more varied / playful
-TTS_DELIVERY = os.getenv("TTS_DELIVERY", "CREATIVE")         # tts-2 voice: STABLE | BALANCED | CREATIVE
 TTS_VOLUME = _f("TTS_VOLUME", "1.0")                         # 0 - 1 (applied on the server)
 TTS_GAIN_DB = _f("TTS_GAIN_DB", "6")                         # extra loudness; a soft limiter stops harsh clipping
                                                              # (say "Notch, louder" / "quieter" to change it)

@@ -109,7 +109,6 @@ class Utterance:
         self.voice = tts.get(config.TTS_PROVIDER)
         self.queue: asyncio.Queue = asyncio.Queue()
         self.count = 0
-        self.said: list = []           # sentences so far (context so later ones keep the same flow)
         self.first = None
         self.tts_ms = None            # how long the voice service took to send the first audio
         self.gen = _gen
@@ -123,10 +122,8 @@ class Utterance:
         if self.count == 0 and config.TTS_STREAM:
             self.queue.put_nowait(("stream", sentence))
         else:
-            kw = {"context": list(self.said)} if getattr(self.voice, "supports_context", False) and self.said else {}
             self.queue.put_nowait(("ready", asyncio.create_task(
-                self.voice.synthesize(sentence, config.TTS_SAMPLE_RATE, **kw))))
-        self.said.append(sentence)
+                self.voice.synthesize(sentence, config.TTS_SAMPLE_RATE))))
         self.count += 1
 
     async def finish(self):

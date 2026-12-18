@@ -20,7 +20,6 @@ import memory
 import os
 import recordings
 import settings
-import voices
 import volume
 from web_admin import _allowed
 
@@ -47,7 +46,8 @@ async def overview(request: Request):
                  for s in mcp_client._servers.values()] + desktop_bridge.panel_apps(),
         "vad": activity.status.get("vad"),
         "cost": activity.status.get("cost", "nothing yet"),
-        "voice": config.INWORLD_VOICE, "stt": f"{config.STT_PROVIDER} / {config.STT_MODE}",
+        "voice": f"fish ({config.FISH_VOICE})" if config.TTS_PROVIDER == "fish" else "off",
+        "stt": f"{config.STT_PROVIDER} / {config.STT_MODE}",
         "brain": config.HAIKU_MODEL,
         "errors": errors,
     }
@@ -99,12 +99,6 @@ async def set_settings(request: Request):
         return {"ok": False, "error": str(e)}
     activity.log("session", f"settings changed on the website: {done}")
     return {"ok": True, "saved": done}
-
-
-@router.get("/api/panel/voices")
-async def list_voices(request: Request, all: int = 0):
-    _allowed(request)
-    return {"voices": await voices.available(everything=bool(all)), "current": config.INWORLD_VOICE}
 
 
 @router.get("/api/panel/voices/preview")
@@ -216,9 +210,6 @@ PANEL = """<!DOCTYPE html>
  .set{display:grid;grid-template-columns:minmax(180px,1fr) 2fr;gap:10px 16px;align-items:center}
  .set label{color:var(--dim)} pre{white-space:pre-wrap;margin:0;font:13px/1.5 ui-monospace,Menlo,monospace}
  .tools{font-size:12px;color:var(--dim);margin-top:6px;max-height:110px;overflow:auto}
- .vlist{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:8px;margin-top:10px}
- .v{border:1px solid var(--line);border-radius:10px;padding:8px 10px;display:flex;flex-direction:column;gap:6px}
- .v.cur{border-color:var(--acc)} .v .d{font-size:12px;color:var(--dim);min-height:16px}
  .err{font:12px ui-monospace,Menlo,monospace;color:var(--bad);margin-top:4px}
  .vol{display:flex;align-items:center;gap:10px;flex-wrap:wrap} .vbtn{width:36px;height:36px;padding:0;font-size:20px;line-height:1}
  .vbar{display:flex;gap:4px;align-items:flex-end} .vbar i{display:block;width:16px;border-radius:4px;background:#2a3040;cursor:pointer}
@@ -262,24 +253,10 @@ PANEL = """<!DOCTYPE html>
  <button class="b" onclick="reloadApp('all')">Reload all apps (fetch new tools)</button><span class="dim" id="relMsg"></span></div>
  <iframe data-src="/mcp"></iframe></section>
 <section id="settings">
- <div class="card" style="margin-bottom:12px"><h3>Voice</h3>
-  <div class="row" style="margin-top:0">
-   <label class="dim">Voice type <select id="fGender" onchange="showVoices()"><option value="">Any</option><option value="male">Male</option><option value="female">Female</option></select></label>
-   <label class="dim">Accent <select id="fAccent" onchange="showVoices()"><option value="">Any</option></select></label>
-   <label class="dim">Model <select id="fModel" onchange="setVoiceOpt('voice_model', this.value)">
-     <option value="inworld-tts-2-flash">TTS-2 Flash (fastest)</option><option value="inworld-tts-2">TTS-2 (most expressive)</option></select></label>
-   <label class="dim">Speed <input type="range" id="fSpeed" min="0.7" max="1.5" step="0.05" style="width:140px"
-     oninput="$('fSpeedV').textContent=(+this.value).toFixed(2)+'x'" onchange="setVoiceOpt('speed', this.value)">
-     <b id="fSpeedV"></b></label>
-  </div>
-  <div class="row"><input id="pvText" style="flex:1;min-width:220px" placeholder="Preview sentence (optional), e.g. Ooh nice, fifty prints done!">
-   <label class="dim"><input type="checkbox" id="allVoices" onchange="loadVoices()"> all English voices (not just favourites)</label>
-   <span id="vCount" class="dim"></span></div>
-  <div id="voiceList" class="vlist"></div></div>
  <div class="card"><div class="set" id="setForm"></div>
  <div class="row"><button class="b p" onclick="saveSettings()">Save</button><span id="setMsg" class="dim"></span></div></div>
- <p class="dim">Saved settings apply straight away (no restart) and are kept in data/settings.json. Voice and
- volume can also be changed by talking to Notch: "change your voice to Dennis", "louder".</p></section>
+ <p class="dim">Saved settings apply straight away (no restart) and are kept in data/settings.json. Volume can also
+ be changed by talking to Notch: "louder", "quieter".</p></section>
 <section id="lab">
  <div class="card"><h3>Audio lab: tune the clean-up on a real recording</h3>
   <p class="dim" style="margin:0 0 8px">Talk to Notch (or hold the button and say a test sentence), then pick that recording here.
@@ -372,7 +349,7 @@ function show(name){
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.s === name));
   document.querySelectorAll('section').forEach(s => s.classList.toggle('on', s.id === name));
   const f = document.querySelector('#' + name + ' iframe'); if (f && !f.src) f.src = f.dataset.src;
-  if (name === 'chat') loadChat(); if (name === 'recordings') loadRecs(); if (name === 'settings') { loadSettings(); loadVoices(); } if (name === 'memory') loadMemory(); if (name === 'lab') labOpen(); if (name === 'wake') wakeOpen(); if (name === 'voiceid') vidLoad();
+  if (name === 'chat') loadChat(); if (name === 'recordings') loadRecs(); if (name === 'settings') loadSettings(); if (name === 'memory') loadMemory(); if (name === 'lab') labOpen(); if (name === 'wake') wakeOpen(); if (name === 'voiceid') vidLoad();
   location.hash = name;
 }
 $('nav').onclick = e => { if (e.target.dataset.s) show(e.target.dataset.s); };
@@ -404,13 +381,12 @@ async function loadChat(){
 }
 let SETTINGS = {};
 async function loadSettings(){
-  const [s, v] = await Promise.all([api('GET', '/api/panel/settings'), api('GET', '/api/panel/voices')]);
+  const s = await api('GET', '/api/panel/settings');
   SETTINGS = s.settings; let h = '', grp = '';
   for (const [k, f] of Object.entries(SETTINGS)){
     if (f.group && f.group !== grp){ grp = f.group; h += '<h3 style="grid-column:1/-1;margin:16px 0 4px;border-top:1px solid #262b36;padding-top:12px">' + esc(grp) + '</h3>'; }
     let input;
-    if (k === 'voice' && v.voices.length) input = '<select id="s_' + k + '">' + v.voices.map(x => '<option' + (x.id === f.value ? ' selected' : '') + ' title="' + esc(x.desc) + '">' + esc(x.id) + '</option>').join('') + '</select>';
-    else if (f.choices) input = '<select id="s_' + k + '">' + f.choices.map(c => '<option' + (c === f.value ? ' selected' : '') + '>' + c + '</option>').join('') + '</select>';
+    if (f.choices) input = '<select id="s_' + k + '">' + f.choices.map(c => '<option' + (c === f.value ? ' selected' : '') + '>' + c + '</option>').join('') + '</select>';
     else if (f.type === 'bool') input = '<input type="checkbox" id="s_' + k + '"' + (f.value ? ' checked' : '') + '>';
     else if (k === 'vocab') input = '<textarea id="s_' + k + '" rows="3" placeholder="Kokoon (cocoon, cucumber), KL-P01, Anurag">' + esc(f.value) + '</textarea>';
     else input = '<input id="s_' + k + '" value="' + esc(f.value) + '"' + (f.type !== 'str' ? ' type="number" step="any"' : '') + '>';
@@ -419,47 +395,6 @@ async function loadSettings(){
   $('setForm').innerHTML = h;
 }
 let AUDIO = null;
-let VOICES = {voices: [], current: ''};
-async function loadVoices(){
-  const all = $('allVoices').checked ? 1 : 0;
-  const [v, st] = await Promise.all([api('GET', '/api/panel/voices?all=' + all), api('GET', '/api/panel/settings')]);
-  VOICES = v;
-  const accents = [...new Set(v.voices.map(x => x.accent || 'Not stated'))].sort();
-  const keep = $('fAccent').value;
-  $('fAccent').innerHTML = '<option value="">Any</option>' + accents.map(a => '<option' + (a === keep ? ' selected' : '') + '>' + esc(a) + '</option>').join('');
-  $('fModel').value = st.settings.voice_model.value;
-  $('fSpeed').value = st.settings.speed.value; $('fSpeedV').textContent = (+st.settings.speed.value).toFixed(2) + 'x';
-  showVoices();
-}
-function showVoices(){
-  const g = $('fGender').value, a = $('fAccent').value, v = VOICES;
-  const list = v.voices.filter(x => (!g || x.gender === g) && (!a || (x.accent || 'Not stated') === a));
-  $('vCount').textContent = list.length + ' of ' + v.voices.length + ' voices';
-  $('voiceList').innerHTML = list.map(x => '<div class="v' + (x.id === v.current ? ' cur' : '') + '"><b>' + esc(x.id) +
-    (x.id === v.current ? ' <span class="dim">(current)</span>' : '') + '</b>' +
-    '<div class="d">' + esc([x.gender, x.accent !== 'Not stated' ? x.accent : '', x.age].filter(Boolean).join(' · ')) + '</div>' +
-    '<div class="d">' + esc(x.desc) + '</div>' +
-    '<div class="row" style="margin-top:0"><button class="b" data-pv="' + esc(x.id) + '">Preview</button>' +
-    (x.id === v.current ? '' : '<button class="b p" data-use="' + esc(x.id) + '">Use</button>') + '</div></div>').join('') ||
-    '<p class="dim">No voices match. Tick "all English voices" or loosen the filters.</p>';
-}
-async function setVoiceOpt(key, value){
-  const r = await api('POST', '/api/panel/settings', {[key]: value});
-  if (!r.ok) alert(r.error); loadSettings(); loadOverview();
-}
-$('voiceList') && ($('voiceList').onclick = async e => {
-  const pv = e.target.dataset.pv, use = e.target.dataset.use;
-  if (pv){
-    e.target.textContent = 'Loading…';
-    const r = await fetch('/api/panel/voices/preview?voice=' + encodeURIComponent(pv) + '&text=' + encodeURIComponent($('pvText').value),
-                          {headers: {'x-admin-pin': PIN}});
-    e.target.textContent = 'Preview';
-    if (!r.ok){ alert('Preview failed: ' + await r.text()); return; }
-    if (AUDIO) AUDIO.pause();
-    AUDIO = new Audio(URL.createObjectURL(await r.blob())); AUDIO.play();
-  }
-  if (use){ await api('POST', '/api/panel/settings', {voice: use}); VOICES.current = use; showVoices(); loadSettings(); loadOverview(); }
-});
 async function saveSettings(){
   const body = {};
   for (const [k, f] of Object.entries(SETTINGS)){

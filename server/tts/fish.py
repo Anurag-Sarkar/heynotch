@@ -1,5 +1,6 @@
 """Fish Audio TTS (fish.audio). Very natural voices, a big community voice library, voice cloning.
-Pick it on the website (Settings -> Voice -> "Voice service") or TTS_PROVIDER=fish in .env.
+Notch's voice: TTS_PROVIDER=fish (the default; none = Notch doesn't speak). Pick the voice in the apps or on the
+admin page's Voice page.
 FISH_API_KEY      from fish.audio -> API keys (the same key also works for Fish speech-to-text)
 FISH_TTS_MODEL    s2.1-pro-free (free, fair use) | s3-pro | s2.1-pro | drama-3 (paid: need API credit)
 FISH_VOICE        a voice id: open a voice on fish.audio, the id is the long code in its web address

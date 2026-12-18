@@ -1,6 +1,6 @@
 """
 What every text-to-speech provider must provide. To add a new service:
-  1. copy tts/inworld.py to tts/<name>.py and fill in synthesize()
+  1. copy tts/fish.py to tts/<name>.py and fill in synthesize()
   2. add it to PROVIDERS in tts/__init__.py
   3. set TTS_PROVIDER=<name> in .env
 """

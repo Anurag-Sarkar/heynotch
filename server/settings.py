@@ -1,5 +1,5 @@
 """
-Settings you can change while Notch runs (from the control website, or by voice for voice/volume).
+Settings you can change while Notch runs (from the control website and the apps, or by voice for volume).
 Saved in data/settings.json and applied at startup, on top of .env.
 """
 
@@ -21,8 +21,7 @@ FIELDS = {
     "timer_alarm":    ("TIMER_ALARM", bool,    "Timers keep chiming until stopped (tap the button or say Hey Notch)", None),
     "reminder_alarm": ("REMINDER_ALARM", bool, "Reminders keep chiming too", None),
     "flavor":         ("FLAVOR", bool,         "Reminders / timers / updates worded in that personality (Haiku)", None),
-    "tts_provider":   ("TTS_PROVIDER", str,    "Voice service", ["inworld", "fish", "none"]),
-    "voice":          ("INWORLD_VOICE", str,   "Voice (Inworld)", None),
+    "tts_provider":   ("TTS_PROVIDER", str,    "Voice service (none = Notch doesn't speak)", ["fish", "none"]),
     "fish_voice":     ("FISH_VOICE", str,      "Fish voice model ID - paste the voice's fish.audio link or its ID", None),
     "fish_model_custom": ("FISH_MODEL_CUSTOM", str, "Fish TTS model, typed (overrides the list, e.g. a new model name)", None),
     "fish_model":     ("FISH_TTS_MODEL", str,  "Fish model", ["s2.1-pro-free", "s3-pro", "s2.1-pro", "s2-pro", "drama-3"]),
@@ -30,9 +29,7 @@ FIELDS = {
     "fish_prebuffer_ms": ("FISH_PREBUFFER_MS", int, "Fish: audio held before playing (ms, stops choppy voice)", None),
     "volume_db":      ("TTS_GAIN_DB", float,   "Loudness boost (dB)", None),
     "speed":          ("TTS_SPEED", float,     "Speaking speed (1.0 = normal)", None),
-    "voice_model":    ("INWORLD_MODEL", str,   "Voice model", ["inworld-tts-2", "inworld-tts-2-flash"]),
     "expressive":     ("EXPRESSIVE", bool,     "Emotion cues in the voice ([excited], [laughing]...)", None),
-    "temperature":    ("TTS_TEMPERATURE", float, "Playfulness of the flash voice (1 = calm, 2 = wild)", None),
     "reply_language": ("REPLY_LANGUAGE", str,  "Reply language", ["english", "match"]),
     "stt_provider":   ("STT_PROVIDER", str,    "Speech-to-text service", ["soniox", "fish"]),
     "stt_mode":       ("STT_MODE", str,        "Hindi written as", ["translit", "transcribe"]),
@@ -102,14 +99,14 @@ GROUPS = {
     "Timers & reminders": ["timer_alarm", "reminder_alarm"],
     "Welcome & briefs": ["welcome_after_bye_min", "welcome_back_hours", "brief_time", "recap_time"],
     "Brain": ["effort", "web_search", "keep_warm", "reply_language", "vocab"],
-    "Voice": ["tts_provider", "voice", "fish_voice", "fish_model", "fish_model_custom", "fish_latency", "fish_prebuffer_ms", "voice_model", "speed", "volume_db", "temperature"],
+    "Voice": ["tts_provider", "fish_voice", "fish_model", "fish_model_custom", "fish_latency", "fish_prebuffer_ms", "speed", "volume_db"],
     "Print farm announcements": ["farm_watch", "farm_say_done", "farm_say_errors", "farm_say_offline", "farm_poll_s", "farm_gather_s", "farm_done_gap_s", "farm_many",
                                  "farm_quiet"],
     "Hearing you": ["stt_provider", "stt_mode", "stt_stream", "speaker_filter", "stt_end_delay_ms", "stt_end_sensitivity", "noise_suppress", "noise_keep", "dereverb", "clarity_db", "level_target_db",
                     "hpf_hz", "lpf_hz", "gate"],
 }
 LIMITS = {"volume_db": (-12, 15), "speed": (0.5, 1.5), "live_first_s": (1, 15), "live_idle_s": (0, 30),
-          "live_end_ms": (300, 2000), "noise_keep": (0, 0.5), "clarity_db": (0, 12), "temperature": (0.5, 2.0), "hpf_hz": (0, 400), "lpf_hz": (0, 8000), "gate": (0, 0.2),
+          "live_end_ms": (300, 2000), "noise_keep": (0, 0.5), "clarity_db": (0, 12), "hpf_hz": (0, 400), "lpf_hz": (0, 8000), "gate": (0, 0.2),
           "join_within_s": (0, 10), "follow_max_s": (3, 60), "wake_threshold": (0.5, 0.99), "wake_hits": (1, 5),
           "wake_sure": (0.9, 1.0), "wake_min_db": (-99, 0), "echo_tail_ms": (0, 1500), "follow_level_db": (0, 40), "farm_poll_s": (10, 600), "farm_gather_s": (0, 600), "farm_done_gap_s": (0, 3600), "farm_many": (1, 20), "live_question_s": (0, 30), "level_target_db": (-30, -6), "voice_id_threshold": (0.1, 0.9), "voice_id_auto_best": (0.6, 0.95), "voice_id_auto_medium": (0.4, 0.9), "turn_max_s": (5, 30), "wake_check_threshold": (0, 0.99), "fish_prebuffer_ms": (0, 2000),
           "stt_end_delay_ms": (500, 3000), "stt_end_sensitivity": (-1, 1)}
@@ -131,6 +128,8 @@ def _apply(key: str, value):
         value = typ(value)
     if typ is str:
         value = value.strip()
+    if key == "tts_provider" and value.lower() in config._GONE_TTS:   # e.g. "inworld" saved before it was removed
+        value = config._GONE_TTS[value.lower()]
     if choices and value not in choices:
         raise ValueError(f"{key} must be one of {choices}")
     if key in LIMITS:
@@ -145,7 +144,9 @@ def load():
     for k, v in _read().items():
         if k in FIELDS:
             try:
-                _apply(k, v)
+                now = _apply(k, v)
+                if k == "tts_provider" and str(v).strip().lower() in config._GONE_TTS:
+                    print(f"settings: saved voice service '{v}' was removed, using '{now}'")
             except (ValueError, TypeError) as e:
                 print(f"settings: ignoring saved {k}: {e}")
 
@@ -179,7 +180,7 @@ def update(changes: dict) -> dict:
         json.dump(saved, f, indent=1)
     if {FIELDS[k][0] for k in done} & set(config.DEVICE_KEYS.values()):   # e.g. robot_muted -> ROBOT_MUTED -> "muted"
         push_device()
-    if {"voice", "volume_db", "speed", "voice_model", "temperature", "tts_provider", "fish_voice", "fish_model", "fish_model_custom"} & done.keys():
+    if {"volume_db", "speed", "tts_provider", "fish_voice", "fish_model", "fish_model_custom"} & done.keys():
         import hub
         hub.forget_quick_phrases()          # the ready-made "one sec" phrases were in the old voice
     if "volume_db" in done:
