@@ -18,7 +18,7 @@ On top of that:
 | Camera | Person detection on the Grove Vision AI V2. It notices when someone **sits down** and when they **leave**, and follows you in spells. It sends **photos** to the server on arrival, every ~30 min while you're there, and whenever the server asks. |
 | Touch | Tap = boop. Hold = start talking. Stroke = petting (the eyes follow your finger). |
 | Activities | 32 little scenes it acts out on its own, with pixel-art props: reading with a magnifier (then an idea bulb), juggling, playing ball, coffee, catching a fly, blowing bubbles, headphones, a video game (win or lose), counting sheep and stargazing (at night), solving a puzzle, a snack, watering a plant, painting, a magic trick, a sneeze, a phone call, a selfie, the weather changing, fishing, building blocks, a workout, meditating, dreaming of pizza, a present, an alarm clock, typing, a paper plane, guitar, a self check. They come from an activity pack (`server/life_pack.json`): the robot downloads the server's pack whenever it changes, so new ones need no reflashing. No SD card needed (~36 KB). |
-| Dance on request | "Notch, dance!": it says it will, then listens for music for 30 s. A song starts: it dances. None: it tells you no music was playing. |
+| Dance on request | "Notch, dance!": it says it will, then listens for music for 45 s, counted from when it has finished talking. A song starts: it dances. None: it tells you no music was playing. While it waits, the Serial Monitor shows what its ears hear every 5 s. |
 | Life | When nothing's going on, every 25-70 s it does something on its own (an activity ~60% of the time, or one of these): looks around, a curious tilt, stretches, hums a tune, sneezes, hiccups, daydreams, wiggles, blinks, peeks, dozes off when left alone. **Music playing → it dances** (head bobs on the beat, sways, eyes bounce, music notes). Someone sits down → a greeting; a face very close → "peekaboo"; you've sat there a long time → a check-in; you leave → it looks sad. Now and then it asks the server for **a line of its own** (a joke, a fun fact, "nice song!"): Haiku writes it, at most one every 20 min, never in quiet hours. No SD card needed. |
 
 The robot only reports what it sees and hears. **The server decides what to do with it**: the morning brief when it's you, "here's what you missed" after you come back, "time to sleep" at night, noticing you look tired. The server doesn't handle these new messages yet (see "Talking to the server"). That's the software part, done next, without reflashing.
@@ -106,9 +106,9 @@ Type `help` for the full list.
 - `life every <min s> <max s>` (how often it does something on its own, default 25-70)
 - `life talk <min>` (how often it asks for a line of its own, default 30; 0 = never), `life do talk` (ask now)
 - `life do <name>`: do one now (e.g. `life do sneeze`, `life do hum`)
-- `music show`: what the music detector hears every 0.5 s (how much of it is sound, how strong the beat is)
+- `music show`: what the music detector hears every 0.5 s: how much of it is sound, beat strength and tempo, whether the tempo held, quiet dips (talking), and how spiky the hits are (a fan or AC is smooth). Music = sound > 75%, beat > 0.18, same tempo 3 of the last 5 looks, dips < 20%, spiky > 6 and hits > 5.5, three times in a row (twice after "dance")
 - `act` (list the activities and where the pack came from), `act <name>` (play one now, e.g. `act juggle`), `act stop`, `act reload`
-- `dance`: listen for music for 30 s and dance (what "Notch, dance" does)
+- `dance`: listen for music for 30 s and dance ("Notch, dance" does this for 45 s)
 - `marks on|off`: the studio's shock ring, "!" and "?" on moods and animations (off by default)
 
 **Making activities:** edit `server/life_pack.json` (or put your own in the server's `data/life_pack.json`). Each one is
@@ -179,7 +179,7 @@ An older server ignores everything new, so this firmware works with today's serv
 | `{"type":"gesture","name":"nod\|shake\|wiggle\|perk\|lookaround"}` | Head gesture |
 | `{"type":"photo_request","id":"abc"}` | Take a photo now: the answer is a `photo` with that id |
 | `{"type":"sleep"}` / `{"type":"wake_up"}` | Doze off / wake up |
-| `{"type":"dance","wait_s":30}` | Listen for music this long and dance to it (the server's `dance` tool) |
+| `{"type":"dance","wait_s":45}` | Listen for music this long (from when Notch has finished talking) and dance to it (the server's `dance` tool) |
 | `{"type":"activity","name":"juggle"}` | Play an activity now |
 | `{"type":"life_pack","hash":"..."}` | The server's activity pack (sent on sign-in): downloaded from `/robot/life.json` when it changed |
 | `device_config` gains `duplex`, `barge_in`, `talk_over`, `camera`, `servos`, `checkin_min`, `away_s`, `follow` (`off\|spells\|always`), `brightness`, `life`, `life_sounds`, `muse_min` | Settings from the website |

@@ -47,7 +47,7 @@ volatile float fps = 0;
 
 // ---- commands to the drawing task ----
 enum CmdKind : uint8_t { C_MOOD, C_ANIM, C_FX, C_BOOP, C_TOUCH, C_SLEEP, C_TEXT, C_TEXT_OFF, C_BRIGHT, C_BASE, C_JSON, C_IDLE, C_ANTICS, C_SLEEP_AFTER, C_LIST, C_END_THINK,
-               C_PROP_SHOW, C_PROP_IMG, C_PROP_MOVE, C_PROP_BOB, C_PROP_HIDE, C_PROP_TRACK, C_MARKS };
+               C_PROP_SHOW, C_PROP_IMG, C_PROP_MOVE, C_PROP_BOB, C_PROP_HIDE, C_PROP_TRACK, C_MARKS, C_WAKE, C_PERK };
 struct Cmd { CmdKind k; uint32_t ms; char a[40]; float f[5]; const void* p; };
 QueueHandle_t cmdQ;
 String* pendingJson = nullptr;          // a whole face file to load (owned by the drawing task once queued)
@@ -89,6 +89,10 @@ void poke() { post(C_TOUCH); }          // something happened: stay awake / wake
 void sleep() { post(C_SLEEP); }
 void endThinking() { post(C_END_THINK); }   // leave the "thinking" face, if it's still showing (keeps any newer mood)
 void base(const char* name) { post(C_BASE, name); }
+// "Hey Notch": the listening face this instant (over any passing mood or antic), ears up, colour there at once
+void wakeFace() { post(C_WAKE, "listening"); }
+// the wake word half-heard ("did someone say my name?"): a small perk, no colour change
+void perkUp() { post(C_PERK); }
 void brightness(int v) { char b[8]; snprintf(b, sizeof(b), "%d", v); post(C_BRIGHT, b); }
 bool setupOnly = false;      // beginSetup(): display on, plain text only (no face, no tasks, almost no memory)
 void drawText();
@@ -288,6 +292,8 @@ void handle(const Cmd& c) {
     case C_TOUCH: eng.touched(now); break;
     case C_SLEEP: eng.sleepNow(now); break;
     case C_BASE: baseMood = c.a; if (!moodUntil) eng.setMoodByName(baseMood); break;
+    case C_WAKE: baseMood = c.a; moodUntil = 0; eng.touched(now); eng.setMoodByName(baseMood); eng.colorKick(.6f); eng.perk(1); break;
+    case C_PERK: if (!eng.isAsleep()) eng.perk(.45f); break;
     case C_TEXT: textOn = true; drawText(); break;
     case C_TEXT_OFF: if (textOn) { textOn = false; gfx->fillScreen(0x0000); eng.begin(now); eng.setMoodByName(baseMood); } break;
     case C_BRIGHT: gfx->setBrightness(constrain(atoi(c.a), 0, 255)); break;

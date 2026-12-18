@@ -51,9 +51,14 @@ uint32_t next = 0, nextIdle = 0, nextMuse = 0, lastDo[NB] = {0};
 uint32_t humUntil = 0;                   // the mouth moves while it hums
 bool dancingNow = false; uint32_t danceSince = 0, nextNotes = 0; bool songMused = false;
 // "Notch, dance!": it listens for a song this long; dances the moment it hears one, else tells the server no music came
-uint32_t danceAskUntil = 0, nextAskLook = 0; bool danceAsked = false, danceByAsk = false;
+// The wait starts once Notch has finished saying "okay, put a song on" and the chat is over (while it's still busy
+// with you the clock doesn't run, up to a minute), so you get the whole time to start the music.
+uint32_t danceAskUntil = 0, nextAskLook = 0, danceWaitMs = 0, danceAskedAt = 0, nextMusicNote = 0;
+bool danceAsked = false, danceByAsk = false;
 void requestDance(uint32_t ms) {
-  danceAsked = true; danceAskUntil = millis() + ms; nextAskLook = 0;
+  audio::musicEager = true;
+  danceAsked = true; danceWaitMs = ms; danceAskedAt = millis(); danceAskUntil = danceAskedAt + ms; nextAskLook = 0;
+  nextMusicNote = danceAskedAt + 5000;
   activity::stop(); cur = 0;
   screen::mood("excited", 2500);
   Serial.printf("[life] asked to dance: listening for music for %lu s\n", (unsigned long)(ms / 1000));
@@ -179,11 +184,21 @@ void tick(const Ctx& c) {
   // dancing to music: whenever music plays and it's free (it stops the moment something else needs it)
   // asked to dance: wait for a song (ears up, looking around a little), then dance, or give up and say so
   if (danceAsked) {
+    if (c.busy && now - danceAskedAt < danceWaitMs + 60000) danceAskUntil = now + danceWaitMs;   // still talking: not yet
+    // what the ears hear while it waits, every 5 s (so a song it misses shows why)
+    if (now > nextMusicNote) {
+      nextMusicNote = now + 5000;
+      Serial.printf("[life] waiting for music (%lu s left): sound %.0f%% of the time, beat %.2f (needs %.2f), same tempo %d/5 (needs 3), quiet dips %.0f%% (max %.0f%%), spiky %.1f (needs %.0f), hits %.1f (needs %.1f)%s\n",
+                    (unsigned long)((int32_t)(danceAskUntil - now) > 0 ? (danceAskUntil - now) / 1000 : 0), audio::musicActive * 100,
+                    audio::musicScore, audio::musicBeatMin, audio::musicSteady, audio::musicDips * 100, audio::musicDipMax * 100, audio::musicSpiky, audio::musicSpikyMin, audio::musicHits, audio::musicHitsMin,
+                    c.busy ? " | busy (talking / chat open): waiting for that first" : "");
+    }
     if (audio::music && !c.busy) {
-      danceAsked = false; danceByAsk = true;
+      danceAsked = false; danceByAsk = true; audio::musicEager = false;
+      Serial.printf("[life] heard music (~%lu BPM): dancing\n", (unsigned long)(60000 / max<uint32_t>(1, (uint32_t)audio::beatMs)));
       if (send) send("{\"type\":\"dance_result\",\"result\":\"dancing\"}");
     } else if ((int32_t)(now - danceAskUntil) >= 0) {
-      danceAsked = false;
+      danceAsked = false; audio::musicEager = false;
       screen::mood("sad", 2500);
       if (send) send("{\"type\":\"dance_result\",\"result\":\"no_music\"}");
       Serial.println("[life] no music came: not dancing");

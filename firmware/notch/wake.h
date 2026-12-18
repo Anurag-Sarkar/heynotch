@@ -94,6 +94,7 @@ static int wakeFill = 0, wakeWhich = 0;
 static int16_t* wakeReady = nullptr;
 static TaskHandle_t wakeTaskHandle = nullptr;
 static volatile bool wakeFlag = false;
+static volatile bool wakeHalf = false;    // one check passed, the next one decides: the face can perk up already
 static volatile float wakeLastScore = 0;
 static uint32_t wakeLastHit = 0;
 static int wakeRun = 0;          // checks in a row above the threshold
@@ -128,6 +129,7 @@ static void wakeTask(void*) {
     float th = strict ? fmaxf(wakeThreshold, WAKE_STRICT_MIN) : wakeThreshold;
     wakeRun = score >= th ? wakeRun + 1 : 0;
     bool sure = !strict && score >= wakeSure;           // a near-perfect score counts straight away (not over its own voice)
+    if (wakeRun == 1 && !strict && !sure && millis() - wakeLastHit > WAKE_COOLDOWN_MS) wakeHalf = true;
     if ((wakeRun >= wakeHits + (strict ? 1 : 0) || sure) && millis() - wakeLastHit > WAKE_COOLDOWN_MS) {
       Serial.printf("[wake] HIT %.2f\n", score);
       wakeRun = 0;
@@ -170,6 +172,9 @@ void wakeFeed(const int16_t* s, int n) {
   }
 }
 
+// true once when the first check passes (it may still turn out not to be "Hey Notch")
+bool wakeHalfHeard() { if (!wakeHalf) return false; wakeHalf = false; return true; }
+
 // true once per "Hey Notch"
 bool wakeHeard() {
   if (!wakeFlag) return false;
@@ -183,4 +188,5 @@ bool wakeOn = false, wakeDebug = false;
 void wakeBegin() { prerollBegin(); Serial.println("Wake word off (set WAKE_WORD 1 in wake.h once the model is installed)"); }
 void wakeFeed(const int16_t*, int) {}
 bool wakeHeard() { return false; }
+bool wakeHalfHeard() { return false; }
 #endif

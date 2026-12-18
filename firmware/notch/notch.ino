@@ -51,7 +51,7 @@ static void* tlsCalloc(size_t n, size_t size) {
 }
 static void tlsFree(void* p) { heap_caps_free(p); }
 
-#define FW_VERSION "3.4.0"   // 3.x: the AMOLED robot (camera, servos, echo cancellation, touch); 3.1: TLS memory in PSRAM, face mouth/thinking; 3.2: talk over it; 3.3: life (antics, dancing, lines of its own); 3.4: activities, dance on request
+#define FW_VERSION "3.5.0"   // 3.x: the AMOLED robot (camera, servos, echo cancellation, touch); 3.1: TLS memory in PSRAM, face mouth/thinking; 3.2: talk over it; 3.3: life (antics, dancing, lines of its own); 3.4: activities, dance on request; 3.5: music detector for real songs, instant "Hey Notch" face, sad ≠ angry
 const char* fwVersion() { return FW_VERSION; }
 void openSetup();   // restart straight into set-up (below)
 
@@ -270,11 +270,28 @@ void stopRecording() {
   else Serial.printf("Stopped after %.1f s (peak %ld).\n", (millis() - recStart) / 1000.0, (long)peak);
 }
 // a hands-free chat: after "Hey Notch" (viaWake), or touch-and-hold (no wake word)
-void startChat(bool viaWake) {
-  if (!connected || micMuted) return;
-  // Over Notch's own voice the last 1.5 s weren't saved (the mic was deaf to it), so there's no wake word to send
+// What you see and hear comes first: stop talking, the listening face (ears up, blue at once) and the chime, all in
+// the same instant. Telling the server (and sending it the wake word audio) happens right after.
+// Returns whether Notch was talking (then there's no clean wake word to send: the mic was deaf to it).
+bool chatReact() {
   bool bargedIn = voiceOn();
   if (bargedIn || audio::busy()) cutSpeech();
+  screen::wakeFace();
+  playChime();
+  return bargedIn;
+}
+// reacted: chatReact() already ran (its answer); -1 = not yet
+void startChat(bool viaWake, int reacted = -1) {
+  if (!connected || micMuted) return;
+  bool bargedIn;
+  if (reacted >= 0) bargedIn = reacted;
+  else {
+    bargedIn = voiceOn();
+    if (bargedIn || audio::busy()) cutSpeech();
+    if (recording) return;
+    screen::wakeFace();
+    playChime();
+  }
   if (recording) return;
   modeBeforeWake = mode;
   mode = LIVE;
@@ -283,7 +300,6 @@ void startChat(bool viaWake) {
   startRecording(!viaWake ? START_PLAIN : withPreroll ? START_WAKE_PREROLL : START_WAKE);
   if (withPreroll) prerollSend([](const int16_t* p, int n) { ws->sendBIN((uint8_t*)p, n * sizeof(int16_t)); });
   else { prerollPos = 0; prerollFull = false; }
-  playChime();
 }
 
 // ======================================================================= status
@@ -744,7 +760,11 @@ void senses() {
   // the face it rests on (a mood from the server shows on top for a few seconds, then it comes back to this):
   // talking = the reply's own emotion, all the way to its last word; listening only AFTER it has finished,
   // so the "I'm listening" face means it really is listening now
-  bool saying = spk || now - audio::lastSoundMs < 250;
+  // (only its VOICE counts here: the chime or a little sound of its own must not hold the listening face back)
+  static uint32_t voiceAt = 0;
+  bool voiceNow = speaking || audio::voiceBusy();
+  if (voiceNow) voiceAt = now;
+  bool saying = voiceNow || now - voiceAt < 250;
   const char* rest = micMuted ? "sleepy" : saying ? (speechMood[0] ? speechMood : "neutral")
                    : (recording && (mode == CMD || mode == LIVE)) ? "listening" : "neutral";
   static char lastRest[24] = "";
@@ -838,17 +858,26 @@ void loop() {
   // a new activity pack on the server: fetch it while nothing's going on (takes a second or two, once)
   if (connected && !recording && !speaking && !audio::busy() && activity::wantHash.length()) activity::syncIfNeeded(SERVER_HOST, CLOUD_CA);
 
+  // half of "Hey Notch" (one check passed, the next decides): perk up already, it feels like it heard its name
+  if (wakeHalfHeard() && connected && !micMuted && !recording && !voiceOn() && (mode == CMD || mode == LIVE)) screen::perkUp();
   // "Hey Notch" heard on the chip
   bool woke = wakeHeard();
+  int reacted = -1;          // the face + chime already happened (chatReact's answer)
   if (woke) {
     float lvl = prerollLevelDb(), sc = wakeLastScore;
     bool over = voiceOn();
+    int heardAt = audio::histPos;
     const char* why = lvl < wakeMinDb && !over ? "too quiet / far away (TV?)"
                     : over && !bargeIn ? "Notch is speaking"
                     : recording && !over ? "already recording"
                     : !connected ? "not connected to the server"
                     : !(mode == CMD || mode == LIVE) ? "wrong mode (needs c or h)" : nullptr;
-    float ang = audio::direction(audio::histPos);
+    // react first (that's what you notice), then the slower bits: where the voice came from, telling the server
+    if (!why && !micMuted) {
+      if (recording) { cutSpeech(); screen::wakeFace(); playChime(); }   // already in a chat: stop talking and listen
+      else reacted = chatReact();
+    }
+    float ang = audio::direction(heardAt);
     if (!isfinite(ang)) ang = -1;
     Serial.printf("[wake] sure %.2f, loudness %.0f dB, from %.0f deg: %s\n", sc, lvl, ang, why ? why : over ? "cutting in" : "waking up");
     if (connected) {
@@ -879,8 +908,7 @@ void loop() {
   alarmTick();
   if (woke) {
     Serial.println("Heard \"Hey Notch\"");
-    if (recording) { cutSpeech(); playChime(); }          // already in a chat: just stop talking and listen
-    else startChat(true);
+    if (reacted >= 0) startChat(true, reacted);           // (in a chat already it just stopped talking, above)
   }
 
   // BOOT button

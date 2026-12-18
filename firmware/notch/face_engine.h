@@ -180,6 +180,11 @@ class Engine {
     if (n >= 5 && findAnim("Dizzy shake") >= 0) { memset(taps, 0, sizeof(taps)); playByName("Dizzy shake", now); }
     else playByName("Boop", now);
   }
+  // "Hey Notch": ears up. A quick pop upward (taller, a touch narrower) on the springs, so it bounces and settles.
+  // k = 1 for a full wake, smaller for "did someone say my name?"
+  void perk(float k) { V[Y] -= 7.5f * k; V[H] += 6.5f * k; V[W] -= 1.8f * k; }
+  // jump most of the way to the new colour now (the colour spring alone takes ~1/3 s, which reads as lag)
+  void colorKick(float k) { for (int i = 0; i < 3; i++) { SCOL[i] += (TCOL[i] - SCOL[i]) * k; VCOL[i] *= 1 - k; } }
   void touched(uint32_t now) {
     lastTouch = now; if (nextAntic < now + 9000) nextAntic = now + 9000;
     if (sleeping) { sleeping = false; playByName("Wake up", now); }
@@ -515,7 +520,7 @@ class Engine {
       }
       memcpy(pts, k.p, sizeof(pts));
     }
-    float top = -h / 2 + S[LIDT] * h, sl = S[SLANT] * side, lb = S[LIDB];
+    float top = -h / 2 + S[LIDT] * h, sl = -S[SLANT] * side, lb = S[LIDB];   // slant + = inner corners down (angry), - = inner corners up (sad)
     for (int i = 0; i < NP; i++) {
       float x = pts[i].x, y = pts[i].y, nx = x / (w / 2 > 0 ? w / 2 : 1);
       if (S[LIDT] > .01f) { float yt = top + sl * nx * .5f; if (y < yt) y = yt; }
@@ -551,8 +556,8 @@ class Engine {
     static const MouthRest T[] = {
       {"neutral", .3f, 0, 1, 0, 0, 0},       {"happy", .75f, 0, 1, 0, 0, 0},      {"joy", .85f, .45f, 1.05f, 0, 0, 0},
       {"content", .5f, 0, .8f, 0, 0, 0},     {"pill", .3f, 0, .9f, 0, 0, 0},      {"blink", .3f, 0, 1, 0, 0, 0},
-      {"sad", -.6f, 0, .8f, 0, 0, 0},        {"cry", -.8f, .2f, .85f, 0, 0, 0},  {"angry", -.35f, 0, .75f, 0, 0, 0},
-      {"furious", -.55f, .25f, .9f, 0, 0, 0}, {"surprised", 0, .55f, .5f, 1, 0, 0}, {"scared", -.3f, .35f, .65f, .6f, 0, 0},
+      {"sad", -.75f, 0, .62f, 0, 0, 0},      {"cry", -.85f, .25f, .7f, .2f, 0, 0}, {"angry", -.12f, 0, 1.05f, 0, 0, 0},
+      {"furious", -.3f, .32f, 1.1f, 0, 0, 0}, {"surprised", 0, .55f, .5f, 1, 0, 0}, {"scared", -.3f, .35f, .65f, .6f, 0, 0},
       {"sleepy", .05f, 0, .55f, 0, 0, 0},    {"asleep", 0, .2f, .35f, 1, 0, 0},   {"suspicious", .05f, 0, .7f, 0, .6f, 10},
       {"smug", .45f, 0, .9f, 0, .7f, 12},    {"bored", -.05f, 0, .6f, 0, -.2f, 0}, {"look left", .3f, 0, .9f, 0, 0, -10},
       {"look right", .3f, 0, .9f, 0, 0, 10}, {"look up", .3f, .08f, .8f, .4f, 0, 0}, {"curious", 0, .15f, .5f, .7f, 0, 0},

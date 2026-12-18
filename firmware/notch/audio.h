@@ -331,21 +331,61 @@ void speakerTask(void*) {
 }
 
 // ======================================================================= music (so Notch can dance)
-// Music = sound that keeps going (few quiet gaps, unlike talking) AND has a beat: the "something got louder" moments
-// repeat at a steady period. Every 0.5 s it looks at the last 6 s: how much of it was sound, and how strongly the
-// onsets repeat at 60-190 BPM (autocorrelation). Three yes-es in a row = music; four no-s = it stopped.
+// Music = sound that keeps going, with a beat that repeats at a steady tempo. Every 32 ms block the sound is split
+// into 4 bands (bass, low-mid, mid, treble) and an "onset" is how much the bands got louder at once: drums, plucks
+// and chords hit several bands together and repeat; a voice mostly moves one band and never keeps time.
+// Every 0.5 s it looks at the last 6 s and asks:
+//   sound   - was there sound most of the time (> 75%)?
+//   beat    - do the onsets repeat at 60-190 BPM (autocorrelation > musicBeatMin)?
+//   tempo   - is it the same tempo as the last few looks (talk wanders, songs keep time)?
+//   dips    - few sudden quiet gaps (talking stops between words and sentences, songs don't)?
+//   spiky   - are the onsets sharp hits standing well above the in-between (a fan or an air conditioner is a steady
+//             hiss: every block jitters a little, nothing stands out)? Two measures: kurtosis, and loud hits (95th
+//             percentile) vs. the typical block (median). Songs with a smooth texture and no hits get missed: better
+//             than dancing to the AC.
+// All yes N times in a row = music; four clear no-s = it stopped. Tested on 10 real songs through a phone, a
+// laptop and a speaker across a room, against talking, video calls, fans and AC hum (scratch tests, not on the robot).
 // While music plays, lastBeatMs follows the onsets that land near where the next beat should be.
 volatile bool music = false;
 volatile uint32_t beatMs = 500, lastBeatMs = 0;
-volatile float musicScore = 0, musicActive = 0;
+volatile float musicScore = 0, musicActive = 0, musicDips = 0, musicSpiky = 0, musicHits = 0;
+volatile int musicSteady = 0;
 bool musicShow = false;
+bool musicEager = false;                    // "Notch, dance": two yes-es in a row are enough (it was asked)
 float musicMinDb = -52;                     // quieter than this counts as a gap
+float musicBeatMin = .18f, musicDipMax = .20f, musicSpikyMin = 6.0f, musicHitsMin = 5.5f;
 const int MH = 192;                         // 6.1 s of 32 ms blocks
 static float onsetH[MH], levH[MH];
 static int mhPos = 0, mhCount = 0, musicRun = 0, musicOff = 0;
-static float prevDbM = -90, onMean = 0, onVar = 1;
-void musicFeed(float db, uint32_t now) {
-  float on = fmaxf(0, db - prevDbM); prevDbM = db;
+static float onMean = 0, onVar = 1;
+static int lagH[5] = {0}, lagN = 0, lagPos = 0;
+// Butterworth band filters at 16 kHz (2nd order; the two middle bands are band-passes = two stages each)
+struct Biq { float b0, b1, b2, a1, a2, z1, z2; };
+static Biq bq[6] = {
+  {0.00146031631f, 0.00292063261f, 0.00146031631f, -1.88903308f, 0.894874345f, 0, 0},   // bass  < 200 Hz
+  {0.0118576826f, 0.0237153653f, 0.0118576826f, -1.70984482f, 0.777579136f, 0, 0},      // low-mid 200-800
+  {1.f, -2.f, 1.f, -1.91397427f, 0.921621788f, 0, 0},
+  {0.113986681f, 0.227973362f, 0.113986681f, -0.689215377f, 0.418264233f, 0, 0},        // mid 800-3000
+  {1.f, -2.f, 1.f, -1.6110083f, 0.718813046f, 0, 0},
+  {0.418163346f, -0.836326692f, 0.418163346f, -0.462938025f, 0.209715358f, 0, 0},       // treble > 3000
+};
+static const int BQ_FIRST[4] = {0, 1, 3, 5}, BQ_COUNT[4] = {1, 2, 2, 1};
+static float bandPrev[4] = {-90, -90, -90, -90};
+static inline float biq(Biq& f, float x) {      // transposed direct form II
+  float y = f.b0 * x + f.z1; f.z1 = f.b1 * x - f.a1 * y + f.z2; f.z2 = f.b2 * x - f.a2 * y; return y;
+}
+void musicFeed(const int16_t* pcm, int n, float db, uint32_t now) {
+  float on = 0;
+  for (int b = 0; b < 4; b++) {
+    double q = 0;
+    for (int i = 0; i < n; i++) {
+      float y = pcm[i];
+      for (int k = BQ_FIRST[b]; k < BQ_FIRST[b] + BQ_COUNT[b]; k++) y = biq(bq[k], y);
+      q += (double)y * y;
+    }
+    float e = fmaxf(-75.f, 10 * log10f((float)(q / n) / 1073741824.0f + 1e-12f));   // below the hiss: ignore
+    on += fmaxf(0, e - bandPrev[b]); bandPrev[b] = e;
+  }
   onsetH[mhPos] = on; levH[mhPos] = db; mhPos = (mhPos + 1) % MH;
   onMean += (on - onMean) * .05f; onVar += ((on - onMean) * (on - onMean) - onVar) * .05f;
   // follow the beat: a clear onset near where the next beat is due
@@ -359,9 +399,10 @@ void musicFeed(float db, uint32_t now) {
   int active = 0; float mean = 0;
   for (int i = 0; i < MH; i++) { if (levH[i] > musicMinDb) active++; mean += onsetH[i]; }
   mean /= MH;
-  static float x[MH];
-  double s0 = 0;
-  for (int i = 0; i < MH; i++) { x[i] = onsetH[(mhPos + i) % MH] - mean; s0 += x[i] * x[i]; }
+  static float x[MH], srt[MH];
+  double s0 = 0, s4 = 0;
+  for (int i = 0; i < MH; i++) { x[i] = onsetH[(mhPos + i) % MH] - mean; double v2 = (double)x[i] * x[i]; s0 += v2; s4 += v2 * v2; }
+  float spiky = s0 > 1e-6 ? (float)(s4 / MH / ((s0 / MH) * (s0 / MH))) : 0;   // kurtosis: hits vs. smooth hiss
   float best = 0; int bestLag = 16; float rl[32] = {0};
   if (s0 > 1e-3) for (int lag = 10; lag <= 31; lag++) {
     double r = 0; for (int i = lag; i < MH; i++) r += x[i] * x[i - lag];
@@ -371,17 +412,28 @@ void musicFeed(float db, uint32_t now) {
   // a beat at half speed always looks strong too (every 2nd beat lines up): prefer the faster one when it's close
   int half = (bestLag + 1) / 2;
   for (int h = half - 1; h <= half + 1; h++) if (h >= 10 && h < bestLag && rl[h] >= best * .6f) { bestLag = h; break; }
+  // quiet dips: blocks more than 10 dB under the loud part (the 80th percentile) of the last 6 s
+  memcpy(srt, onsetH, sizeof(srt)); std::sort(srt, srt + MH);
+  float hits = srt[(int)(MH * .95f)] / (srt[MH / 2] + .1f);       // loud hits vs. the typical block
+  memcpy(srt, levH, sizeof(srt)); std::sort(srt, srt + MH);
+  float p80 = srt[(int)(MH * .8f)]; int dipN = 0;
+  for (int i = 0; i < MH; i++) if (levH[i] < p80 - 10) dipN++;
+  float dips = (float)dipN / MH;
+  // same tempo as the last few looks (or double / half of it)
+  int steady = 0;
+  for (int i = 0; i < lagN; i++) { int P = lagH[i]; if (abs(bestLag - P) <= 1 || abs(bestLag - 2 * P) <= 1 || abs(2 * bestLag - P) <= 1) steady++; }
+  lagH[lagPos] = bestLag; lagPos = (lagPos + 1) % 5; if (lagN < 5) lagN++;
   float frac = (float)active / MH;
-  musicActive = frac; musicScore = best;
-  bool yes = frac > .82f && best > .28f;
+  musicActive = frac; musicScore = best; musicDips = dips; musicSpiky = spiky; musicHits = hits; musicSteady = steady;
+  bool yes = frac > .75f && best > musicBeatMin && steady >= 3 && dips < musicDipMax && spiky > musicSpikyMin && hits > musicHitsMin;
   musicRun = yes ? musicRun + 1 : 0;
-  if (!music && musicRun >= 3) { music = true; beatMs = bestLag * 32; lastBeatMs = now; musicOff = 0; }
+  if (!music && musicRun >= (musicEager ? 2 : 3)) { music = true; beatMs = bestLag * 32; lastBeatMs = now; musicOff = 0; }
   else if (music) {
-    if (frac < .55f || best < .12f) { if (++musicOff >= 4) music = false; }
+    if (frac < .55f || best < .10f || dips > .35f) { if (++musicOff >= 4) music = false; }
     else { musicOff = 0; if (best > .25f) beatMs = (uint32_t)(beatMs * .7f + bestLag * 32 * .3f); }
   }
-  if (musicShow) Serial.printf("[music] sound %.0f%% of the time | beat strength %.2f at %d BPM | %s\n", frac * 100, best,
-                               60000 / (bestLag * 32), music ? "MUSIC" : "no music");
+  if (musicShow) Serial.printf("[music] sound %.0f%% | beat %.2f at %d BPM | tempo kept %d/5 | dips %.0f%% | spiky %.1f | hits %.1f | %s\n",
+                               frac * 100, best, 60000 / (bestLag * 32), steady, dips * 100, spiky, hits, music ? "MUSIC" : "no music");
 }
 
 // ======================================================================= little sounds of its own (life.h)
@@ -550,7 +602,7 @@ void micTask(void*) {
     if (db < bg) bg = bg * 0.8f + db * 0.2f; else bg += 0.03f;
     bool spkNear = recent;                              // don't react to Notch's own voice
     uint32_t now = millis();
-    if (!spkNear) musicFeed(db, now);                  // music (dancing): not while Notch itself makes sound
+    if (!spkNear) musicFeed(mono, blk, db, now);       // music (dancing): not while Notch itself makes sound
     if (!spkNear && !music && db > -38 && db - bg > 16 && now - lastOnset > 3000) {
       lastOnset = now; onsetDb = db; onsetPos = histPos; onsetFlag = true;
     }
