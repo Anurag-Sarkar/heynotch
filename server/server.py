@@ -399,6 +399,38 @@ async def announce(fact: str, kind: str = "update", source: str = ""):
     await hub.notify(text, emotion, kind="notify", urgent=urgent)
 
 
+_last_muse = 0.0
+
+
+async def muse(event: dict):
+    """The robot is idle and asks for a line of its own (life.h on the chip). Most of the time it gets nothing: at
+    most one every MUSE_MIN_GAP_MIN minutes, never in quiet hours, never while Notch is busy or just after a chat,
+    and Haiku can still decide to stay quiet. why: idle | sitting_long | music | asked (`life do talk`: always tries)."""
+    global _last_muse
+    why = str(event.get("why") or "idle")
+    if not config.MUSE or not config.USE_HAIKU:
+        return
+    now = time.time()
+    if why != "asked":
+        if now - _last_muse < config.MUSE_MIN_GAP_MIN * 60 or alerts.quiet():
+            return
+        if hub.busy() or busy_thinking() or now - _last_turn < 180:
+            return
+    _last_muse = now
+    when = datetime.now().strftime("It's %A, %H:%M.")
+    context = {
+        "music": "Music is playing in the room and you've been dancing to it.",
+        "sitting_long": f"He has been sitting at his desk for about {int(event.get('present_min') or 0)} minutes.",
+        "asked": "He's testing whether you can say something on your own.",
+    }.get(why, "It's quiet." + (" He's at his desk." if event.get("present") else ""))
+    emotion, text = await brain.muse(f"{when} {context}")
+    if not text:
+        print(f"muse ({why}): stayed quiet")
+        return
+    brain.spoke_up(text, emotion, "a thought of its own")
+    await hub.notify(text, emotion, kind="notify")
+
+
 farmwatch.say = announce
 notify_rules.say = announce
 _alarm_stopped_at = 0.0
@@ -988,6 +1020,8 @@ async def robot_session(ws: WebSocket, serial: str = ""):
                     activity.log("session", f"volume {v['level']}/{v['levels']} (from the robot)")
                     if event.get("test"):
                         volume.test()
+                elif kind == "muse":                     # the robot is idle: maybe a line of its own (life.h)
+                    asyncio.create_task(muse(event))
                 elif kind == "interrupt":                # button tapped while Notch was talking
                     hub.interrupt()
                     print("interrupted")

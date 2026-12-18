@@ -275,6 +275,35 @@ async def phrase(fact: str, kind: str = "update") -> tuple[str, str]:
     return emotion, text
 
 
+async def muse(context: str) -> tuple[str, str]:
+    """A line of Notch's own, unasked (the robot has nothing to do and asks now and then). ("", "") = stay quiet."""
+    ask = (f"(system: you're sitting on {config.USER_NAME}'s desk and nobody asked you anything. {context} "
+           f"If it fits, say ONE short line out loud on your own, at most about 15 words, in your personality: a "
+           f"playful remark, a tiny fun fact, a light joke, a warm little check-in, or a comment on what's going on. "
+           f"Don't remind him of tasks, don't ask him to do anything, and don't start something that needs an answer. "
+           + (f"Say something different from your last lines ({' | '.join(_said_lately[-4:])}). " if _said_lately else "")
+           + "If saying anything now would be annoying, answer exactly: SKIP)")
+    try:
+        msg = await asyncio.wait_for(claude.messages.create(
+            model=config.HAIKU_MODEL, max_tokens=200,
+            system=[{"type": "text", "text": persona(), "cache_control": {"type": "ephemeral"}}],
+            messages=[{"role": "user", "content": ask}], extra_body={"output_config": {"effort": "low"}}),
+            timeout=config.FLAVOR_TIMEOUT)
+        activity.track_background(getattr(msg, "usage", None), "a line of its own")
+        raw = "".join(b.text for b in msg.content if b.type == "text").strip()
+    except Exception as e:
+        print(f"muse: nothing ({e!r})")
+        return "", ""
+    if not raw or "SKIP" in raw.upper()[:12]:
+        return "", ""
+    emotion, text = split_emotion(raw)
+    if not text:
+        return "", ""
+    _said_lately.append(text)
+    del _said_lately[:-8]
+    return emotion, text
+
+
 def split_emotion(raw: str) -> tuple[str, str]:
     m = re.match(r"\s*\[(\w+)\]\s*(.*)", raw, re.S)
     if m and m.group(1).lower() in EMOTIONS:

@@ -188,6 +188,9 @@ BRIEF_TIME = os.getenv("BRIEF_TIME", "06:00").strip()     # morning brief on the
 RECAP_TIME = os.getenv("RECAP_TIME", "19:00").strip()     # evening recap, if you were around in the last 2 h ("" = off)
 WELCOME_AFTER_BYE_MIN = _f("WELCOME_AFTER_BYE_MIN", "20")  # said bye: back sooner than this = never left (no welcome)
 WELCOME_BACK_HOURS = _f("WELCOME_BACK_HOURS", "3")         # "welcome back" + updates after this long away (0 = off)
+# a line of its own now and then (the robot asks when it's idle, life.h: {"type":"muse"}); Haiku may also skip it
+MUSE = _b("MUSE", "1")
+MUSE_MIN_GAP_MIN = _f("MUSE_MIN_GAP_MIN", "20")            # at most one every this many minutes
 
 # ---------- the brain ----------
 USE_HAIKU = _b("USE_HAIKU", "1")
