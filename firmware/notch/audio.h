@@ -1,0 +1,482 @@
+/*
+  audio.h - Notch's ears and voice on the AMOLED board: two mics + echo cancellation, and the speaker.
+
+  One I2S bus, both directions at once, 16 kHz, 4 x 16-bit TDM slots (tested with notch_audio_test):
+    in  (ES7210):  slot 0 = mic A, slot 1 = copy of the speaker signal (echo reference), slot 2 = mic B, slot 3 = unused
+    out (ES8311):  the same sample in every slot (the speaker chip plays the first one)
+  If `audio test` shows a different layout: `slots <micA> <micB> <ref>` (saved).
+
+  Mic path (its own task, core 1):
+    both mics -> echo cancellation against the speaker copy (Espressif esp_aec, only while Notch has just made a sound)
+              -> mixed to one channel -> micStream (the sketch reads it: wake word, streaming to the server)
+    also: the last 1.5 s of both raw mics (sound direction, esp_doa), loudness for the face, and two "something
+    happened" flags: a sudden loud sound (startle) and someone talking nearby (curious glance).
+
+  Speaker path (its own task, core 1): a 40 s queue in PSRAM. The server's voice arrives at any sample rate
+  (24 kHz today) and is converted to 16 kHz on the way in. Local sounds (chime, boot tune, alarm) go into the same queue.
+  The amplifier is switched on when there is sound and off after a few quiet seconds (no hiss).
+*/
+#pragma once
+#include <Arduino.h>
+#include <ESP_I2S.h>
+#include <Preferences.h>
+#include <freertos/stream_buffer.h>
+#include <algorithm>
+#include "esp_aec.h"
+#include "esp_doa.h"
+#include "board.h"
+
+#ifndef SPEAKER_AMP_DEFAULT
+#define SPEAKER_AMP_DEFAULT 1      // 0 = never switch the speaker amplifier on (board with a damaged speaker connector)
+#endif
+
+namespace audio {
+
+const int RATE = 16000, CH = 4;
+I2SClass i2s;
+uint8_t es8311 = 0, es7210 = 0;
+Preferences prefs;
+
+// ---- settings (saved in "notchaud") ----
+int slotA = 0, slotB = 2, slotRef = 1;   // TDM slots of mic A, mic B, speaker copy
+int refInput = 3;                        // ES7210 input (1-4) that carries the speaker copy (gets its own low gain)
+int micGain = 8;                         // ES7210 gain step 0..14 (3 dB each): 8 = 24 dB
+int refGain = 0;                         // gain step of the speaker copy
+bool aecOn = true;
+// Bluetooth set-up needs the fast internal memory the echo canceller holds: aecHold = true makes the mic task
+// free it (and not make a new one) until it's set back to false. aecHeld says it has been freed.
+volatile bool aecHold = false, aecHeld = false;
+int aecChans = 2;                        // echo-cancel both mics (2) or only mic A (1, cheaper)
+bool ampAllowed = SPEAKER_AMP_DEFAULT;
+float spacingMm = 32;                    // centre of one mic hole to the other (measure it on your board)
+bool flipDir = false;                    // sound direction left <-> right
+float digitalGain = 1.0f;
+
+// ---- shared state ----
+StreamBufferHandle_t micStream = nullptr;   // mono 16-bit, echo-cancelled, for the sketch
+volatile float micDb = -90;                 // loudness of the last 32 ms (dBFS)
+volatile float slotDb[4] = {-90, -90, -90, -90};   // raw level of each TDM slot (for `audio test`)
+volatile float micEnv = 0, spkEnv = 0;      // 0..1 for the face (your voice / Notch's voice)
+volatile bool onsetFlag = false, voiceFlag = false;
+volatile int onsetPos = 0, voicePos = 0;
+volatile float onsetDb = -90;
+volatile uint32_t aecUsMax = 0, aecUsSum = 0, aecBlocks = 0, rxBlocks = 0;
+int blk = 512;                              // samples per block (= the echo canceller's frame, 32 ms)
+
+// last 1.5 s of both raw mics (PSRAM), for the sound direction
+const int HIST = 24000;
+int16_t *histA = nullptr, *histB = nullptr;
+volatile int histPos = 0;
+
+// ---- speaker queue ----
+const uint32_t RING = RATE * 40;            // 40 s
+int16_t* ring = nullptr;
+volatile uint32_t rHead = 0, rTail = 0;     // written (any task, under pushLock) / played (speaker task only)
+volatile uint32_t clearTo = 0; volatile bool clearReq = false;   // "drop everything queued up to here" for the speaker task
+volatile uint32_t voiceHead = 0;            // queue position just after the server's voice (vs the chip's own sounds)
+SemaphoreHandle_t pushLock;
+volatile uint32_t lastSoundMs = 0;          // when the speaker last played something that wasn't silence
+volatile bool ampOn = false;
+const uint32_t AMP_HOLD_MS = 8000;
+
+// ---- volume of the chip's own sounds (follows the server's volume, see setVolumeDb in the sketch) ----
+volatile float localGain = 1.0f;
+
+// ======================================================================= codecs
+void setGains() {
+  for (int i = 1; i <= 4; i++) board::wr(es7210, 0x42 + i, 0x10 | (i == refInput ? refGain : micGain));
+}
+void initES8311() {
+  uint8_t a = es8311;
+  using board::wr;
+  wr(a, 0x45, 0x00);
+  wr(a, 0x01, 0x30); wr(a, 0x02, 0x00); wr(a, 0x03, 0x10); wr(a, 0x16, 0x24);
+  wr(a, 0x04, 0x10); wr(a, 0x05, 0x00); wr(a, 0x0B, 0x00); wr(a, 0x0C, 0x00);
+  wr(a, 0x10, 0x1F); wr(a, 0x11, 0x7F);
+  wr(a, 0x00, 0x80);                       // slave mode, power on
+  wr(a, 0x01, 0x3F);                       // clocks from the MCLK pin, all on
+  wr(a, 0x02, 0x00); wr(a, 0x05, 0x00); wr(a, 0x03, 0x10); wr(a, 0x04, 0x10);   // 4.096 MHz / 16 kHz
+  wr(a, 0x07, 0x00); wr(a, 0x08, 0xFF); wr(a, 0x06, 0x03);
+  wr(a, 0x13, 0x10); wr(a, 0x1B, 0x0A); wr(a, 0x1C, 0x6A);
+  wr(a, 0x09, 0x0C); wr(a, 0x0A, 0x0C);    // 16-bit standard I2S in and out
+  wr(a, 0x17, 0xBF); wr(a, 0x0E, 0x02); wr(a, 0x12, 0x00); wr(a, 0x14, 0x1A);
+  wr(a, 0x0D, 0x01); wr(a, 0x15, 0x40); wr(a, 0x37, 0x08); wr(a, 0x45, 0x00);
+  wr(a, 0x32, 0xBF);                       // DAC volume 0 dB (Notch's volume is set on the server)
+}
+void initES7210() {
+  uint8_t a = es7210;
+  using board::wr;
+  wr(a, 0x00, 0xFF); delay(5); wr(a, 0x00, 0x41);           // reset
+  wr(a, 0x01, 0x3F);                                         // clocks off while setting up
+  wr(a, 0x09, 0x30); wr(a, 0x0A, 0x30);
+  wr(a, 0x23, 0x2A); wr(a, 0x22, 0x0A); wr(a, 0x20, 0x0A); wr(a, 0x21, 0x2A);   // high-pass filters
+  board::upd(a, 0x08, 0x01, 0x00);                           // slave
+  wr(a, 0x40, 0x43);                                         // analog power
+  wr(a, 0x41, 0x70); wr(a, 0x42, 0x70);                      // mic bias
+  wr(a, 0x07, 0x20);                                         // oversampling
+  wr(a, 0x02, 0xC1);                                         // main clock for 4.096 MHz / 16 kHz
+  wr(a, 0x04, 0x01); wr(a, 0x05, 0x00);                      // LRCK divider 256
+  wr(a, 0x11, 0x60);                                         // 16-bit, I2S
+  wr(a, 0x12, 0x02);                                         // TDM: all 4 channels on SDOUT1
+  wr(a, 0x4B, 0x00); wr(a, 0x4C, 0x00);                      // power mics 1-2 and 3-4
+  for (int i = 0; i < 4; i++) wr(a, 0x47 + i, 0x08);
+  wr(a, 0x06, 0x00);                                         // power up
+  wr(a, 0x01, 0x00);                                         // clocks on
+  setGains();
+}
+
+void loadPrefs() {
+  prefs.begin("notchaud", true);
+  slotA = prefs.getInt("sa", slotA); slotB = prefs.getInt("sb", slotB); slotRef = prefs.getInt("sr", slotRef);
+  refInput = prefs.getInt("ri", refInput); micGain = prefs.getInt("mg", micGain); refGain = prefs.getInt("rg", refGain);
+  aecOn = prefs.getBool("aec", aecOn); aecChans = prefs.getInt("ac", aecChans);
+  ampAllowed = prefs.getBool("amp", ampAllowed); spacingMm = prefs.getFloat("sp", spacingMm);
+  flipDir = prefs.getBool("fl", flipDir); digitalGain = prefs.getFloat("dg", digitalGain);
+  prefs.end();
+}
+void savePrefs() {
+  prefs.begin("notchaud", false);
+  prefs.putInt("sa", slotA); prefs.putInt("sb", slotB); prefs.putInt("sr", slotRef);
+  prefs.putInt("ri", refInput); prefs.putInt("mg", micGain); prefs.putInt("rg", refGain);
+  prefs.putBool("aec", aecOn); prefs.putInt("ac", aecChans);
+  prefs.putBool("amp", ampAllowed); prefs.putFloat("sp", spacingMm);
+  prefs.putBool("fl", flipDir); prefs.putFloat("dg", digitalGain);
+  prefs.end();
+}
+
+// ======================================================================= speaker queue
+inline uint32_t queued() { return clearReq ? rHead - clearTo : rHead - rTail; }
+// ms until everything queued has been played (plus what sits in the I2S buffers, ~90 ms)
+inline uint32_t msLeft() { uint32_t q = queued(); return q ? q / (RATE / 1000) + 90 : 0; }
+inline bool busy() { return queued() > 0; }
+// the server's voice is still playing (not just a chime or the alarm)
+inline bool voiceBusy() { return (int32_t)(voiceHead - (clearReq ? clearTo : rTail)) > 0; }
+
+void ampSet(bool on) {
+  on = on && ampAllowed;
+  if (on == ampOn) return;
+  ampOn = on;
+  digitalWrite(PIN_PA_EN, on ? HIGH : LOW);
+}
+
+// add 16 kHz samples to the queue (any task)
+void push16k(const int16_t* s, int n) {
+  if (!ring || !pushLock || n <= 0) return;
+  xSemaphoreTake(pushLock, portMAX_DELAY);
+  ampSet(true);
+  for (int i = 0; i < n; i++) {
+    if (rHead - rTail >= RING - 1) break;          // full: drop the rest (40 s queued means something is wrong)
+    ring[rHead % RING] = s[i];
+    rHead++;
+  }
+  xSemaphoreGive(pushLock);
+}
+// stop talking now: everything queued so far is dropped (sounds queued after this still play, e.g. the chime)
+void clear() { if (!pushLock) return; xSemaphoreTake(pushLock, portMAX_DELAY); clearTo = rHead; clearReq = true; xSemaphoreGive(pushLock); }
+
+// ---- converting the server's voice (e.g. 24 kHz) to 16 kHz: low-pass filter, then linear interpolation ----
+struct Resampler {
+  uint32_t inRate = 0;
+  static const int NT = 24;
+  float taps[NT], hist[NT]; int hpos = 0;
+  float step = 1, frac = 0, prev = 0;
+  bool filter = false;
+  int16_t out[256]; int nout = 0;
+  uint8_t carry = 0; bool hasCarry = false;      // an odd byte left over between WebSocket messages
+
+  // every reply starts fresh (audio_start): no leftover byte or filter state from a reply that was cut off
+  void start(uint32_t r) {
+    r = constrain(r, 8000u, 48000u);
+    inRate = r; step = (float)r / RATE; frac = 0; prev = 0; hpos = 0; hasCarry = false; nout = 0;
+    memset(hist, 0, sizeof(hist));
+    filter = r > RATE;
+    if (filter) {                                   // windowed sinc, cut-off just under 8 kHz
+      float fc = 7200.0f / r, sum = 0;
+      for (int i = 0; i < NT; i++) {
+        float m = i - (NT - 1) / 2.0f;
+        float s = m == 0 ? 2 * fc : sinf(2 * PI * fc * m) / (PI * m);
+        float w = 0.54f - 0.46f * cosf(2 * PI * i / (NT - 1));
+        taps[i] = s * w; sum += taps[i];
+      }
+      for (int i = 0; i < NT; i++) taps[i] /= sum;
+    }
+  }
+  inline void emit(float v) {
+    if (nout >= 256) { push16k(out, nout); nout = 0; }
+    out[nout++] = (int16_t)constrain(v, -32768.0f, 32767.0f);
+  }
+  inline void sample(float x) {
+    float y = x;
+    if (filter) {
+      hist[hpos] = x; hpos = (hpos + 1) % NT;
+      float acc = 0; int k = hpos;
+      for (int i = 0; i < NT; i++) { acc += taps[i] * hist[k]; k = (k + 1) % NT; }
+      y = acc;
+    }
+    while (frac <= 1.0f) { emit(prev + (y - prev) * frac); frac += step; }
+    frac -= 1.0f; prev = y;
+  }
+  void bytes(const uint8_t* b, size_t len) {
+    if (!inRate) start(24000);
+    if (inRate == RATE) {                            // no conversion needed (copied: the bytes may not be 2-aligned)
+      size_t i = 0;
+      if (hasCarry && len) { out[0] = (int16_t)(carry | (b[0] << 8)); push16k(out, 1); i = 1; hasCarry = false; }
+      while (i + 1 < len) {
+        size_t n = min<size_t>((len - i) / 2, 256);
+        memcpy(out, b + i, n * 2);
+        push16k(out, n);
+        i += n * 2;
+      }
+      if (i < len) { carry = b[i]; hasCarry = true; }
+      voiceHead = rHead;
+      return;
+    }
+    size_t i = 0;
+    if (hasCarry && len) { sample((int16_t)(carry | (b[0] << 8))); i = 1; hasCarry = false; }
+    for (; i + 1 < len; i += 2) sample((int16_t)(b[i] | (b[i + 1] << 8)));
+    if (i < len) { carry = b[i]; hasCarry = true; }
+    if (nout) { push16k(out, nout); nout = 0; }
+    voiceHead = rHead;
+  }
+} voice;
+
+// ---- the chip's own sounds, made at 16 kHz straight into the queue ----
+// notes: {pitch Hz, length s, pause after s}. A soft "pluck" (quick attack, gentle fade) with a bit of 2nd harmonic.
+void playNotes(const float (*notes)[3], int count, float volume) {
+  static int16_t buf[256];
+  for (int n = 0; n < count; n++) {
+    float f = notes[n][0], ph = 0, ph2 = 0;
+    int total = (int)(RATE * notes[n][1]), attack = (int)(RATE * 0.005f), gap = (int)(RATE * notes[n][2]);
+    float tau = RATE * notes[n][1] * 0.45f;
+    for (int i = 0; i < total + gap; i += 256) {
+      int m = min(256, total + gap - i);
+      for (int j = 0; j < m; j++) {
+        int k = i + j;
+        float env = k >= total ? 0 : (k < attack ? (float)k / attack : expf(-(k - attack) / tau));
+        if (k < total && total - k < 64) env *= (total - k) / 64.0f;
+        buf[j] = (int16_t)((sinf(ph) + 0.25f * sinf(ph2)) * volume * env * 0.8f);
+        ph += 2 * PI * f / RATE;  if (ph > 2 * PI) ph -= 2 * PI;
+        ph2 += 4 * PI * f / RATE; if (ph2 > 2 * PI) ph2 -= 2 * PI;
+      }
+      push16k(buf, m);
+    }
+  }
+  memset(buf, 0, sizeof(buf));
+  push16k(buf, 256);
+}
+// two quick rising notes with 8 ms fades: "I'm listening"
+void chime(float volume) {
+  static int16_t buf[256];
+  const float notes[2][2] = {{880.0f, 0.07f}, {1320.0f, 0.09f}};
+  const float fade = RATE * 0.008f;
+  float ph = 0;
+  for (auto& nt : notes) {
+    int total = (int)(RATE * nt[1]);
+    for (int i = 0; i < total; i += 256) {
+      int m = min(256, total - i);
+      for (int j = 0; j < m; j++) {
+        int k = i + j;
+        float env = fminf(1.0f, fminf((float)k, (float)(total - k)) / fade);
+        buf[j] = (int16_t)(sinf(ph) * volume * env);
+        ph += 2 * PI * nt[0] / RATE; if (ph > 2 * PI) ph -= 2 * PI;
+      }
+      push16k(buf, m);
+    }
+  }
+  memset(buf, 0, sizeof(buf));
+  push16k(buf, 256);
+}
+
+// ======================================================================= tasks
+void speakerTask(void*) {
+  static int16_t frame[256 * CH];
+  float envHist[4] = {0, 0, 0, 0}; int eh = 0;      // ~100 ms delay so the face moves when the sound comes out
+  for (;;) {
+    if (clearReq) { xSemaphoreTake(pushLock, portMAX_DELAY); if ((int32_t)(clearTo - rTail) > 0) rTail = clearTo; clearReq = false; xSemaphoreGive(pushLock); }
+    uint32_t avail = rHead - rTail, take = min<uint32_t>(avail, 256);
+    if (avail && !ampOn) ampSet(true);
+    float sq = 0; bool sound = false;
+    for (int i = 0; i < 256; i++) {
+      int16_t s = 0;
+      if (i < (int)take) { s = ring[(rTail + i) % RING]; if (s > 40 || s < -40) sound = true; }
+      sq += (float)s * s;
+      for (int c = 0; c < CH; c++) frame[i * CH + c] = s;
+    }
+    rTail += take;
+    if (sound) lastSoundMs = millis();
+    float db = 10 * log10f(sq / 256 / 1073741824.0f + 1e-12f);
+    envHist[eh] = constrain((db + 45) / 30, 0.0f, 1.0f); eh = (eh + 1) & 3;
+    float e = envHist[eh];                            // the oldest one: what's coming out of the speaker now
+    spkEnv = e > spkEnv ? spkEnv * 0.3f + e * 0.7f : spkEnv * 0.85f + e * 0.15f;
+    if (!avail && ampOn && millis() - lastSoundMs > AMP_HOLD_MS) ampSet(false);
+    i2s.write((uint8_t*)frame, sizeof(frame));        // waits for room: this is what paces the speaker
+  }
+}
+
+void micTask(void*) {
+  aec_handle_t* aec = nullptr;
+  int aecMadeCh = 0;
+  int16_t *raw = (int16_t*)heap_caps_malloc(blk * CH * 2, MALLOC_CAP_INTERNAL);
+  int16_t *in = (int16_t*)heap_caps_aligned_alloc(16, blk * 2 * 2, MALLOC_CAP_INTERNAL);
+  int16_t *ref = (int16_t*)heap_caps_aligned_alloc(16, blk * 2, MALLOC_CAP_INTERNAL);
+  int16_t *out = (int16_t*)heap_caps_aligned_alloc(16, blk * 2 * 2, MALLOC_CAP_INTERNAL);
+  int16_t *mono = (int16_t*)heap_caps_malloc(blk * 2, MALLOC_CAP_INTERNAL);
+  if (!raw || !in || !ref || !out || !mono) { Serial.println("[audio] out of memory for the mic task"); vTaskDelete(nullptr); }
+  bool aecFailed = false;
+  float bg = -60; int voiceRun = 0; uint32_t lastOnset = 0, lastVoice = 0;
+  for (;;) {
+    size_t got = i2s.readBytes((char*)raw, blk * CH * 2);
+    int n = got / (2 * CH);
+    if (n < blk) continue;
+    rxBlocks++;
+    int16_t *a = in, *b = in + blk;
+    for (int c = 0; c < CH; c++) {
+      double q = 0; for (int i = 0; i < blk; i += 2) q += (double)raw[i * CH + c] * raw[i * CH + c];
+      float d = 10 * log10f((float)(q / (blk / 2)) / 1073741824.0f + 1e-12f);
+      slotDb[c] = slotDb[c] * 0.7f + d * 0.3f;
+    }
+    for (int i = 0; i < blk; i++) {
+      a[i] = raw[i * CH + slotA]; b[i] = raw[i * CH + slotB]; ref[i] = raw[i * CH + slotRef];
+      histA[(histPos + i) % HIST] = a[i]; histB[(histPos + i) % HIST] = b[i];
+    }
+    histPos = (histPos + blk) % HIST;
+
+    // echo cancellation, only around the time Notch makes a sound (it costs CPU, and there's nothing to cancel otherwise)
+    bool recent = busy() || millis() - lastSoundMs < 1500;
+    int16_t *oa = a, *ob = b;
+    if (aecHold) { if (aec) { aec_destroy(aec); aec = nullptr; aecMadeCh = 0; } aecHeld = true; }
+    else aecHeld = false;
+    if (aecOn && recent && !aecFailed && !aecHold) {
+      if (!aec || aecMadeCh != aecChans) {
+        if (aec) aec_destroy(aec);
+        aec = aec_create(RATE, 4, aecChans, AEC_MODE_SR_LOW_COST);
+        aecMadeCh = aecChans;
+        if (!aec) { aecFailed = true; Serial.println("[audio] echo canceller couldn't start (memory?): off"); }
+        if (aec && aec_get_chunksize(aec) != blk) { Serial.printf("[audio] echo canceller wants %d-sample frames, not %d: off\n", aec_get_chunksize(aec), blk); aec_destroy(aec); aec = nullptr; aecOn = false; }
+      }
+      if (aec) {
+        uint32_t t = micros();
+        aec_process(aec, in, ref, out);
+        uint32_t us = micros() - t; aecUsSum += us; aecBlocks++; if (us > aecUsMax) aecUsMax = us;
+        oa = out; if (aecChans == 2) ob = out + blk;
+      }
+    }
+    // one channel: both mics together (the noise in each is different, your voice is the same: a little cleaner)
+    double sq = 0;
+    for (int i = 0; i < blk; i++) {
+      float v = aecChans == 2 || !(aecOn && recent && aec) ? ((float)oa[i] + ob[i]) * 0.5f : (float)oa[i];
+      int32_t s = (int32_t)(v * digitalGain);
+      s = constrain(s, -32768, 32767);
+      mono[i] = (int16_t)s; sq += (double)s * s;
+    }
+    float db = 10 * log10f((float)(sq / blk) / 1073741824.0f + 1e-12f);
+    micDb = db;
+    float e = constrain((db + 50) / 35, 0.0f, 1.0f);
+    micEnv = e > micEnv ? micEnv * 0.4f + e * 0.6f : micEnv * 0.85f + e * 0.15f;
+    // background level: follows quiet quickly, loud slowly
+    if (db < bg) bg = bg * 0.8f + db * 0.2f; else bg += 0.03f;
+    bool spkNear = recent;                              // don't react to Notch's own voice
+    uint32_t now = millis();
+    if (!spkNear && db > -38 && db - bg > 16 && now - lastOnset > 3000) {
+      lastOnset = now; onsetDb = db; onsetPos = histPos; onsetFlag = true;
+    }
+    if (!spkNear && db > -52 && db - bg > 9) voiceRun += 32; else voiceRun = max(0, voiceRun - 16);
+    if (voiceRun >= 320 && now - lastVoice > 6000) { lastVoice = now; voicePos = histPos; voiceFlag = true; voiceRun = 0; }
+    xStreamBufferSend(micStream, mono, blk * 2, 0);    // full (sketch busy): drop, never block the mics
+  }
+}
+
+// ======================================================================= sound direction
+doa_handle_t* doa = nullptr;
+const int DOA_N = 1024;
+void makeDoa() {
+  if (doa) esp_doa_destroy(doa);
+  doa = esp_doa_create(RATE, 5, spacingMm / 1000.0f, DOA_N);
+}
+static int16_t da[DOA_N], dbb[DOA_N];
+static float levelDb(const int16_t* s, int n) { double q = 0; for (int i = 0; i < n; i++) q += (double)s[i] * s[i]; return 10 * log10f((float)(q / n) / 1073741824.0f + 1e-12f); }
+// direction (0 = one end of the mic line, 90 = straight ahead (or behind), 180 = the other end) of the loudest part
+// of the `spanMs` before history position `end`. -1 = no clear sound.
+float direction(int end, int spanMs = 1200) {
+  if (!doa) return -1;
+  int span = spanMs * (RATE / 1000);
+  float best = -200, angs[24], dbs[24]; int na = 0;
+  for (int off = span; off >= DOA_N && na < 24; off -= DOA_N / 2) {
+    int st = end - off; while (st < 0) st += HIST;
+    for (int i = 0; i < DOA_N; i++) { int k = (st + i) % HIST; da[i] = histA[k]; dbb[i] = histB[k]; }
+    float d = levelDb(da, DOA_N);
+    angs[na] = esp_doa_process(doa, da, dbb); dbs[na] = d; na++;
+    if (d > best) best = d;
+  }
+  if (!na || best < -60) return -1;
+  float pick[24]; int np = 0;
+  for (int i = 0; i < na; i++) if (dbs[i] > best - 8) pick[np++] = angs[i];
+  std::sort(pick, pick + np);
+  float ang = np ? pick[np / 2] : 90;
+  return flipDir ? 180 - ang : ang;
+}
+
+// ======================================================================= start / test
+bool begin() {
+  loadPrefs();
+  pushLock = xSemaphoreCreateMutex();
+  ring = (int16_t*)ps_malloc(RING * 2);
+  histA = (int16_t*)ps_malloc(HIST * 2); histB = (int16_t*)ps_malloc(HIST * 2);
+  if (!ring || !histA || !histB) { Serial.println("[audio] no PSRAM: Tools > PSRAM > OPI PSRAM"); return false; }
+  memset(histA, 0, HIST * 2); memset(histB, 0, HIST * 2);
+  static uint8_t* sbStore = (uint8_t*)ps_malloc(RATE * 2 * 2 + 1);   // 2 s of mono
+  static StaticStreamBuffer_t sbStruct;
+  if (!sbStore) { Serial.println("[audio] no memory for the mic buffer"); return false; }
+  micStream = xStreamBufferCreateStatic(RATE * 2 * 2, blk * 2, sbStore, &sbStruct);
+
+  i2s.setPins(PIN_I2S_BCLK, PIN_I2S_WS, PIN_I2S_DOUT, PIN_I2S_DIN, PIN_I2S_MCLK);
+  if (!i2s.begin(I2S_MODE_TDM, RATE, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO, 0x0F)) { Serial.println("[audio] I2S start failed"); return false; }
+  delay(50);
+  for (uint8_t a : {0x18, 0x19}) if (board::present(a)) { es8311 = a; break; }
+  for (uint8_t a : {0x40, 0x41, 0x42, 0x43}) if (board::present(a)) { es7210 = a; break; }
+  if (es8311) initES8311(); else Serial.println("[audio] speaker chip (ES8311) not found");
+  if (es7210) initES7210(); else Serial.println("[audio] mic chip (ES7210) not found");
+  makeDoa();
+  xTaskCreatePinnedToCoreWithCaps(speakerTask, "spk", 4096, nullptr, 5, nullptr, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);   // stack in PSRAM
+  // core 0: the mics + echo cancellation are the heaviest audio work; core 1 is kept for the face (and the speaker)
+  if (es7210) xTaskCreatePinnedToCore(micTask, "mic", 6144, nullptr, 6, nullptr, 0);
+  Serial.printf("[audio] mic gain %d dB, echo cancel %s (%d mic%s), speaker amp %s, mics %.0f mm apart\n",
+                micGain * 3, aecOn ? "on" : "off", aecChans, aecChans == 2 ? "s" : "", ampAllowed ? "allowed" : "OFF", spacingMm);
+  return es7210 != 0;
+}
+
+void printStats() {
+  Serial.printf("[audio] mic blocks %u, echo cancel %u blocks avg %.1f ms (max %.1f ms of 32), queue %u ms, amp %s, level %.0f dB\n",
+                (unsigned)rxBlocks, (unsigned)aecBlocks, aecBlocks ? aecUsSum / 1000.0f / aecBlocks : 0.0f, aecUsMax / 1000.0f,
+                (unsigned)msLeft(), ampOn ? "on" : "off", micDb);
+  aecUsSum = aecBlocks = aecUsMax = 0; rxBlocks = 0;
+}
+
+// `audio test`: 1 kHz tone into the speaker chip for 3 s, then quiet for 3 s, and the level of each of the 4 slots.
+// The slot that jumps with the tone is the speaker copy (echo reference); the mic slots jump when you clap.
+void test() {
+  Serial.println("[audio test] 3 s quiet (clap now: the two mic slots jump), then a soft 1 kHz tone into the speaker chip");
+  Serial.println("             (the slot that jumps with the tone is the speaker copy for echo cancellation)");
+  for (int k = 0; k < 6; k++) {
+    delay(500);
+    Serial.printf("  [quiet]  slot0 %5.0f dB  slot1 %5.0f dB  slot2 %5.0f dB  slot3 %5.0f dB\n", slotDb[0], slotDb[1], slotDb[2], slotDb[3]);
+  }
+  static int16_t tone[RATE / 10]; float ph = 0;
+  for (int k = 0; k < 30; k++) {
+    for (int i = 0; i < RATE / 10; i++) { tone[i] = (int16_t)(sinf(ph) * 6000); ph += 2 * PI * 1000 / RATE; if (ph > 2 * PI) ph -= 2 * PI; }
+    push16k(tone, RATE / 10);
+  }
+  for (int k = 0; k < 6; k++) {
+    delay(500);
+    Serial.printf("  [tone ]  slot0 %5.0f dB  slot1 %5.0f dB  slot2 %5.0f dB  slot3 %5.0f dB\n", slotDb[0], slotDb[1], slotDb[2], slotDb[3]);
+  }
+  Serial.printf("  now: mic A = slot %d, mic B = slot %d, speaker copy = slot %d. Change with: slots <micA> <micB> <ref>\n", slotA, slotB, slotRef);
+}
+
+// free the echo canceller's memory (for Bluetooth set-up) and wait until it's done; false = give it back
+void holdAec(bool hold) {
+  aecHold = hold;
+  if (!hold) return;
+  for (int i = 0; i < 40 && !aecHeld; i++) delay(10);   // the mic task notices within one 32 ms block
+}
+}  // namespace audio
