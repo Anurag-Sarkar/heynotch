@@ -57,6 +57,9 @@ StreamBufferHandle_t micStream = nullptr;   // mono 16-bit, echo-cancelled, for 
 volatile float micDb = -90;                 // loudness of the last 32 ms (dBFS)
 volatile float slotDb[4] = {-90, -90, -90, -90};   // raw level of each TDM slot (for `audio test`)
 volatile float micEnv = 0, spkEnv = 0;      // 0..1 for the face (your voice / Notch's voice)
+// the mouth while Notch talks, worked out from the sound that's coming out of the speaker right now (0..1 each):
+// open = how loud, wide = hissy / "ee" sounds (lots of zero crossings), round = deep "oo" / "oh" sounds (mostly lows)
+volatile float lipOpen = 0, lipWide = 0, lipRound = 0;
 volatile bool onsetFlag = false, voiceFlag = false;
 volatile int onsetPos = 0, voicePos = 0;
 volatile float onsetDb = -90;
@@ -290,24 +293,38 @@ void chime(float volume) {
 // ======================================================================= tasks
 void speakerTask(void*) {
   static int16_t frame[256 * CH];
-  float envHist[4] = {0, 0, 0, 0}; int eh = 0;      // ~100 ms delay so the face moves when the sound comes out
+  // ~96 ms delay (6 blocks of 16 ms): what we write now comes out of the speaker after the I2S buffers (~90 ms)
+  const int DLY = 6;
+  struct Lip { float env, open, wide, round; } hist[DLY] = {};
+  int eh = 0; float lp = 0; int16_t prevS = 0;
   for (;;) {
     if (clearReq) { xSemaphoreTake(pushLock, portMAX_DELAY); if ((int32_t)(clearTo - rTail) > 0) rTail = clearTo; clearReq = false; xSemaphoreGive(pushLock); }
     uint32_t avail = rHead - rTail, take = min<uint32_t>(avail, 256);
     if (avail && !ampOn) ampSet(true);
-    float sq = 0; bool sound = false;
+    float sq = 0, lowSq = 0; int zc = 0; bool sound = false;
     for (int i = 0; i < 256; i++) {
       int16_t s = 0;
       if (i < (int)take) { s = ring[(rTail + i) % RING]; if (s > 40 || s < -40) sound = true; }
       sq += (float)s * s;
+      lp += 0.27f * ((float)s - lp); lowSq += lp * lp;              // below ~800 Hz
+      if ((s >= 0) != (prevS >= 0) && abs(s - prevS) > 60) zc++;    // zero crossings (ignoring tiny noise)
+      prevS = s;
       for (int c = 0; c < CH; c++) frame[i * CH + c] = s;
     }
     rTail += take;
     if (sound) lastSoundMs = millis();
     float db = 10 * log10f(sq / 256 / 1073741824.0f + 1e-12f);
-    envHist[eh] = constrain((db + 45) / 30, 0.0f, 1.0f); eh = (eh + 1) & 3;
-    float e = envHist[eh];                            // the oldest one: what's coming out of the speaker now
+    Lip& now = hist[eh];
+    now.env = constrain((db + 45) / 30, 0.0f, 1.0f);
+    now.open = constrain((db + 44) / 22, 0.0f, 1.0f);
+    float zcr = zc / 256.0f, low = sq > 1 ? lowSq / sq : 0;
+    now.wide = now.open > 0.05f ? constrain((zcr - 0.06f) / 0.16f, 0.0f, 1.0f) : 0;
+    now.round = now.open > 0.05f ? constrain((low - 0.72f) / 0.22f, 0.0f, 1.0f) * (1 - now.wide) : 0;
+    eh = (eh + 1) % DLY;
+    const Lip& out = hist[eh];                        // the oldest one: what's coming out of the speaker now
+    float e = out.env;
     spkEnv = e > spkEnv ? spkEnv * 0.3f + e * 0.7f : spkEnv * 0.85f + e * 0.15f;
+    lipOpen = out.open; lipWide = out.wide; lipRound = out.round;
     if (!avail && ampOn && millis() - lastSoundMs > AMP_HOLD_MS) ampSet(false);
     i2s.write((uint8_t*)frame, sizeof(frame));        // waits for room: this is what paces the speaker
   }

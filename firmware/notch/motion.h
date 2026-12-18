@@ -97,6 +97,7 @@ void moodLean(const char* m) {
   if (!strcmp(m, "sad") || !strcmp(m, "tired") || !strcmp(m, "sleepy")) moodPitch = -10;
   else if (!strcmp(m, "happy") || !strcmp(m, "joy") || !strcmp(m, "excited") || !strcmp(m, "proud")) moodPitch = 4;
   else if (!strcmp(m, "surprised") || !strcmp(m, "scared")) { moodPitch = 3; gesture(G_PERK); }
+  else if (!strcmp(m, "thinking")) moodPitch = 5;            // chin up a little while it thinks
   else moodPitch = 0;
 }
 

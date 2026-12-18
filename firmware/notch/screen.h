@@ -34,12 +34,18 @@ face::Engine eng;
 volatile float lookX = 0, lookY = 0;   // px from the centre
 volatile bool lookOn = false;
 volatile float talk = 0, listen = 0;   // 0..1
+// the talking mouth: on while Notch speaks; open / wide / round follow its voice (audio.h lipOpen/lipWide/lipRound)
+volatile bool mouthOn = false;
+volatile float mouthOpen = 0, mouthWide = 0, mouthRound = 0;
+int mouthMode = 1;                     // 0 = never, 1 = while talking, 2 = always (saved: `mouth off|talking|always`)
+volatile uint8_t overlay = 0;          // 0 = none, 1 = connecting to Wi-Fi, 2 = thinking (set by the sketch)
+volatile uint8_t overlayTest = 0;      // `test wifi` / `test think`: show one now, whatever the sketch says (0 = off)
 volatile uint32_t statusColor = 0;     // small dot at the bottom: 0 = none (all fine)
 volatile bool showStats = false;
 volatile float fps = 0;
 
 // ---- commands to the drawing task ----
-enum CmdKind : uint8_t { C_MOOD, C_ANIM, C_FX, C_BOOP, C_TOUCH, C_SLEEP, C_TEXT, C_TEXT_OFF, C_BRIGHT, C_BASE, C_JSON, C_IDLE, C_ANTICS, C_SLEEP_AFTER, C_LIST };
+enum CmdKind : uint8_t { C_MOOD, C_ANIM, C_FX, C_BOOP, C_TOUCH, C_SLEEP, C_TEXT, C_TEXT_OFF, C_BRIGHT, C_BASE, C_JSON, C_IDLE, C_ANTICS, C_SLEEP_AFTER, C_LIST, C_END_THINK };
 struct Cmd { CmdKind k; uint32_t ms; char a[40]; };
 QueueHandle_t cmdQ;
 String* pendingJson = nullptr;          // a whole face file to load (owned by the drawing task once queued)
@@ -70,6 +76,7 @@ void fx(const char* name) { post(C_FX, name); }
 void boop() { post(C_BOOP); }
 void poke() { post(C_TOUCH); }          // something happened: stay awake / wake up
 void sleep() { post(C_SLEEP); }
+void endThinking() { post(C_END_THINK); }   // leave the "thinking" face, if it's still showing (keeps any newer mood)
 void base(const char* name) { post(C_BASE, name); }
 void brightness(int v) { char b[8]; snprintf(b, sizeof(b), "%d", v); post(C_BRIGHT, b); }
 bool setupOnly = false;      // beginSetup(): display on, plain text only (no face, no tasks, almost no memory)
@@ -277,6 +284,7 @@ void handle(const Cmd& c) {
     case C_ANTICS: eng.antics = c.a[0] == '1'; break;
     case C_SLEEP_AFTER: eng.sleepAfterMs = c.ms; break;
     case C_LIST: printList(); break;            // the engine's lists belong to this task
+    case C_END_THINK: if (!strcmp(eng.moodName(), "thinking")) { moodUntil = 0; eng.setMoodByName(baseMood); } break;
     case C_JSON: if (pendingJson) { if (loadText(pendingJson->c_str(), pendingJson->length(), "a pasted face")) saveFace(*pendingJson); delete pendingJson; pendingJson = nullptr; } break;
   }
 }
@@ -295,6 +303,8 @@ void drawTask(void*) {
 
     eng.lookX = lookX; eng.lookY = lookY; eng.lookOn = lookOn;
     eng.talk = talk; eng.listen = listen;
+    eng.mouthOn = mouthOn; eng.mouthOpen = mouthOpen; eng.mouthWide = mouthWide; eng.mouthRound = mouthRound;
+    eng.mouthMode = mouthMode; eng.overlay = overlayTest ? overlayTest : overlay;
     imu::update(eng, now, dt);
     eng.update(now, dt);
     eng.prepare();
@@ -352,7 +362,7 @@ void begin() {
   cmdQ = xQueueCreate(24, sizeof(Cmd));
   for (int i = 0; i < 2; i++) { freeBand[i] = xSemaphoreCreateBinary(); xSemaphoreGive(freeBand[i]); }
   frameDone = xSemaphoreCreateBinary();
-  { Preferences pr; pr.begin("notchface", true); sendMode = pr.getInt("send", SEND_DMA); pr.end(); }
+  { Preferences pr; pr.begin("notchface", true); sendMode = pr.getInt("send", SEND_DMA); mouthMode = pr.getInt("mouth", 1); pr.end(); }
   if (!dmaBegin() && sendMode == SEND_DMA) sendMode = SEND_FAST;
   xTaskCreatePinnedToCore(sendTask, "send", 4096, nullptr, 7, nullptr, 0);   // mostly waits for the DMA: high priority keeps frames on time
   loadFace();
@@ -385,6 +395,15 @@ bool command(const String& c) {
   if (c.startsWith("brightness ")) { brightness(arg.toInt()); return true; }
   if (c.startsWith("doze ")) { post(C_SLEEP_AFTER, "", (uint32_t)(arg.toFloat() * 1000)); Serial.printf("dozes off after %.0f s alone\n", arg.toFloat()); return true; }
   if (c == "face stats") { showStats = !showStats; return true; }
+  if (c == "mouth off" || c == "mouth talking" || c == "mouth always") {
+    mouthMode = c == "mouth off" ? 0 : c == "mouth always" ? 2 : 1;
+    Preferences pr; pr.begin("notchface", false); pr.putInt("mouth", mouthMode); pr.end();
+    Serial.printf("mouth: %s (saved)\n", mouthMode == 0 ? "off" : mouthMode == 2 ? "always" : "while talking");
+    return true;
+  }
+  if (c == "test wifi" || c == "test think" || c == "test off") {   // see the overlays without waiting for them
+    overlayTest = c == "test wifi" ? 1 : c == "test think" ? 2 : 0; return true;
+  }
   if (c == "sync on" || c == "sync off") { syncOn = c == "sync on"; return true; }
   if (c == "send dma" || c == "send fast" || c == "send slow") {
     int m = c == "send dma" ? SEND_DMA : c == "send fast" ? SEND_FAST : SEND_SLOW;

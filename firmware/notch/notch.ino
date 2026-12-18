@@ -59,6 +59,13 @@ WebSocketsClient wsServer;
 WebSocketsClient* ws = &wsServer;
 bool linked = false, connected = false;
 bool recording = false, speaking = false;
+uint32_t voiceBytes = 0, voiceStartMs = 0;   // how much of Notch's voice arrived (shown in the Serial Monitor)
+// thinking: from the moment the server has your words (transcript) until Notch starts talking (or answers in text,
+// or says it wasn't for it). Shown as the "thinking" face plus three bouncing dots.
+bool turnOpen = false; uint32_t turnAt = 0, replyAt = 0;
+bool everReady = false;                       // signed in at least once since start-up (the Wi-Fi animation stops)
+void openTurn() { turnOpen = true; turnAt = millis(); replyAt = 0; }
+void closeTurn() { turnOpen = false; replyAt = 0; }
 enum Mode { CMD, MEETING, WAKE_POS, WAKE_NEG, LIVE };
 Mode mode = CMD, modeBeforeWake = CMD;
 const char* MODE_NAMES[] = {"command", "meeting", "wake_pos", "wake_neg", "live"};
@@ -189,7 +196,7 @@ void stopRecording() {
   recording = false;
   if (wakeSession) { wakeSession = false; mode = modeBeforeWake; }
   screen::base("neutral");
-  if (mode == CMD) screen::mood("thinking", 8000);
+  if (mode == CMD) { screen::mood("thinking", 8000); openTurn(); }
   ws->sendTXT("{\"type\":\"end\"}");
   Serial.printf(mode == CMD ? "Sent %.1f s of audio (peak level %ld). Waiting for text...\n" : "Stopped after %.1f s (peak %ld).\n",
                 (millis() - recStart) / 1000.0, (long)peak);
@@ -298,14 +305,19 @@ void onServerText(const char* p, size_t length) {
     audio::voice.start(rate > 0 ? (uint32_t)rate : 24000);
     echoTailMs = echoTail;
     lastAudioMs = millis();
+    if (!speaking) { voiceBytes = 0; voiceStartMs = millis(); Serial.printf("[speaker] Notch's voice starts (%.0f Hz)\n", rate); }
+    if (turnOpen) screen::endThinking();      // talking now: not thinking any more (keeps the reply's emotion)
     speaking = true;
     screen::poke();
     return;
   }
   if (isType(p, "audio_end")) {
     if (!speaking) return;              // already cut off (the server still says "end" after an interrupt)
+    Serial.printf("[speaker] Notch's voice ended: %.1f s of audio arrived%s\n", voiceBytes / 2.0f / (float)max<uint32_t>(1, audio::voice.inRate),
+                  audio::ampAllowed ? "" : " (speaker amplifier is OFF: type amp on)");
     speaking = false;
     speakEndMs = millis();
+    if (replyAt) closeTurn();           // the reply has been said (a quick "one sec" before it keeps thinking going)
     static int16_t silence[512] = {0};
     audio::push16k(silence, 512);       // so the last word isn't cut off
     return;
@@ -350,6 +362,9 @@ void onServerText(const char* p, size_t length) {
   if (isType(p, "face_json")) return;   // (reserved: a whole studio face from the server)
 
   Serial.printf("[server] %.*s\n", (int)min<size_t>(length, 300), p);
+  if (isType(p, "transcript")) { openTurn(); screen::mood("thinking", 20000); motion::moodLean("thinking"); }
+  if (isType(p, "reply")) replyAt = millis();
+  if (isType(p, "ignored") || isType(p, "error") || isType(p, "stop")) closeTurn();
   {  // the emotion Haiku picked
     if (jsonStr(p, "emotion", s, sizeof(s)) && s[0]) { screen::mood(s, 5000); motion::moodLean(s); }
     else if (isType(p, "error")) screen::mood("sad", 2500);
@@ -369,14 +384,15 @@ void onWsEvent(WStype_t type, uint8_t* payload, size_t length) {
       if (recording) { recording = false; if (wakeSession) { wakeSession = false; mode = modeBeforeWake; } screen::base("neutral"); }
       break;
     case WStype_DISCONNECTED:
-      connected = false; linked = false;
+      connected = false; linked = false; closeTurn();
       if (speaking) { speaking = false; Serial.println("[ws] dropped while speaking - reset"); }
       Serial.printf("[ws] disconnected, retrying... (internal memory free %u, largest piece %u, PSRAM free %u)\n",
                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
                     (unsigned)ESP.getFreePsram());
       break;
     case WStype_BIN:
-      if (speaking) { audio::voice.bytes(payload, length); lastAudioMs = millis(); }   // Notch's voice
+      if (speaking) { audio::voice.bytes(payload, length); lastAudioMs = millis(); voiceBytes += length; }   // Notch's voice
+      else { static uint32_t lastWarn = 0; if (millis() - lastWarn > 5000) { lastWarn = millis(); Serial.println("[speaker] voice audio arrived without audio_start: dropped"); } }
       break;
     case WStype_TEXT:
       onServerText((const char*)payload, length);
@@ -453,6 +469,8 @@ bool serverSetupMessage(const char* p) {
     if (bleOn) { bleSetupStatus("claimed"); bleOffAt = millis() + 1500; }
     eyesTextOff();
     screen::mood("happy", 2500); motion::gesture(motion::G_NOD);
+    if (!everReady) screen::fx("sparkle");   // connected: the Wi-Fi arcs give way to a little sparkle
+    everReady = true;
     connected = true;
     statusDue = 0;
     Serial.println("[ws] signed in: ready");
@@ -636,6 +654,19 @@ void senses() {
 
   // face and head follow the voices
   bool spk = speaking || audio::busy();
+  // thinking ends when it talks; a reply that came as text only (no voice) ends it after a few seconds
+  if (turnOpen && (now - turnAt > 25000 || (replyAt && !spk && now - replyAt > 4000))) closeTurn();
+  bool thinking = turnOpen && !spk && !micMuted;
+  bool wifiDown = WiFi.status() != WL_CONNECTED;
+  bool connecting = wifiDown || (!everReady && now < 60000);
+  screen::overlay = connecting ? 1 : thinking ? 2 : 0;
+  if (connecting) motion::attend(motion::S_SERVER, 0, 12, 400);   // eyes up at the Wi-Fi arcs, "looking for it"
+  // the mouth follows Notch's voice (not its chime or alarm)
+  bool voice = speaking || audio::voiceBusy();
+  screen::mouthOn = voice;
+  screen::mouthOpen = voice ? audio::lipOpen : 0;
+  screen::mouthWide = voice ? audio::lipWide : 0;
+  screen::mouthRound = voice ? audio::lipRound : 0;
   screen::talk = spk ? audio::spkEnv : 0;
   motion::talkBob = spk ? audio::spkEnv : 0;
   screen::listen = recording && !spk ? audio::micEnv : 0;
@@ -683,7 +714,9 @@ void setup() {
 
   wifiBegin();
   uint32_t wifiStart = millis();
+  screen::overlay = 1;                      // connecting: Wi-Fi arcs above the eyes, eyes looking up at them
   while (!wifiKeep()) {
+    motion::attend(motion::S_SERVER, 0, 12, 400);
     delay(50);
     readSerial();
     if (millis() - wifiStart > 60000) { Serial.println("[wifi] can't join the saved Wi-Fi: restarting into set-up"); openSetup(); }

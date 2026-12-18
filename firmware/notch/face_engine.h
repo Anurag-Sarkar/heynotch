@@ -93,7 +93,13 @@ class Engine {
   float talk = 0;     // 0..1 loudness of Notch's own voice: the eyes bounce with it
   float listen = 0;   // 0..1 loudness of your voice while it listens: the eyes swell a little with it
   uint32_t sleepAfterMs = 45000;   // left alone this long: yawn and doze off (0 = never)
+  // the mouth while Notch talks: mouthOn = it's talking; open / wide / round (0..1) follow its voice.
+  // mouthMode: 0 = never a mouth, 1 = only while talking (default), 2 = always (closed, a small smile, when quiet)
+  bool mouthOn = false; float mouthOpen = 0, mouthWide = 0, mouthRound = 0; int mouthMode = 1;
+  // a small animation over the face: 0 = none, 1 = connecting to Wi-Fi (arcs above the eyes), 2 = thinking (dots)
+  uint8_t overlay = 0;
   bool isAsleep() const { return sleeping; }
+  const char* moodName() const { return cur >= 0 && cur < (int)moods.size() ? moods[cur].name.c_str() : ""; }
   bool isPlaying() const { return playing >= 0; }
   void sleepNow(uint32_t now) { if (!sleeping && findAnim("Yawn") >= 0 && findMood("asleep") >= 0) { sleeping = true; playByName("Yawn", now); } }
   // dirty rectangle of the last render (inclusive-exclusive), for the display push
@@ -170,7 +176,18 @@ class Engine {
     stepAcc += dt; steps = 0;
     while (stepAcc >= 16.67f && steps < 6) { stepAcc -= 16.67f; steps++;
       for (int i = 0; i < NPARAM; i++) { V[i] += (T[i] - S[i]) * stK; V[i] *= stD; S[i] += V[i]; }
-      for (int i = 0; i < 3; i++) { VCOL[i] += (TCOL[i] - SCOL[i]) * .06f; VCOL[i] *= .7f; SCOL[i] += VCOL[i]; } }
+      for (int i = 0; i < 3; i++) { VCOL[i] += (TCOL[i] - SCOL[i]) * .06f; VCOL[i] *= .7f; SCOL[i] += VCOL[i]; }
+      // mouth: pops in with a little bounce when Notch starts talking, shrinks away after; opens fast, closes softer
+      float want = mouthMode == 2 || (mouthMode == 1 && mouthOn) ? 1.f : 0.f;
+      if (sleeping) want = 0;
+      mAmtV += (want - mAmt) * .16f; mAmtV *= .72f; mAmt += mAmtV;
+      float to = mouthOn ? clampf(mouthOpen, 0, 1) : 0;
+      mO += (to - mO) * (to > mO ? .6f : .32f);
+      mW += ((mouthOn ? mouthWide : 0) - mW) * .3f;
+      mR += ((mouthOn ? mouthRound : 0) - mR) * .3f;
+      // overlay fades in and out
+      if (overlay) { if (ovShown != overlay) { ovShown = overlay; ovT0 = now; } ovAmt += (1 - ovAmt) * .1f; }
+      else { ovAmt += (0 - ovAmt) * .12f; if (ovAmt < .01f) { ovAmt = 0; ovShown = 0; } } }
     if (stepAcc > 100) stepAcc = 0;
     // idle life
     if (idleLife && playing < 0 && !sleeping) {
@@ -218,6 +235,9 @@ class Engine {
     float cy = SC + S[Y] + fgy + breathe;
     eye(SC - S[GAP] / 2 + fgx, cy, -1, 1 - S[ASYM], vsx, vsy, sx, sy);
     eye(SC + S[GAP] / 2 + fgx, cy, 1, 1 + S[ASYM], vsx, vsy, sx, sy);
+    mouthDrawn = mAmt > .03f;
+    if (mouthDrawn) mouth(sx, sy, breathe);
+    else epInit[2] = false;                       // next time it starts fresh from where it should be
     for (auto& p : parts) {
       p.vy += p.g * dtMs / 16; p.x += p.vx * dtMs / 16; p.y += p.vy * dtMs / 16; p.rot += .05f; p.life -= p.dec * dtMs / 16;
       if (p.f == FX_STARS) { p.a += .05f * dtMs / 16; p.x = SC + fgx + cosf(p.a) * 120; p.y = SC + S[Y] - 110 + sinf(p.a) * 26; }
@@ -275,7 +295,7 @@ class Engine {
   int glitchT = 0;
   std::vector<Part> parts;
   std::vector<Pt> shocks;                  // x = radius, y = alpha
-  Pt EP[2][NP], EV[2][NP]; bool epInit[2] = {false, false};
+  Pt EP[3][NP], EV[3][NP]; bool epInit[3] = {false, false, false};   // 0, 1 = eyes, 2 = mouth
   int bx0 = 0, by0 = 0, bx1 = 0, by1 = 0, pbx0 = 0, pby0 = 0, pbx1 = 0, pby1 = 0;
   std::vector<Pt> unit; int unitSh = -1; float unitE = -1;
   struct ShapeCache { bool valid = false; int sh = -1, side = 0; float w = 0, h = 0, r = 0; Pt p[NP]; } shCache[2];
@@ -283,11 +303,16 @@ class Engine {
   uint16_t* rb = nullptr; int rstride = SW, cx0 = 0, cy0 = 0, cx1 = SW, cy1 = SW; bool measuring = false;
   float fgx = 0, fgy = 0; uint32_t fcol = 0xFFFFFF;
   struct Ed { float y0, y1, x0, k; int8_t d; };
-  Ed EE[2][NP]; int EM[2] = {0, 0}; int EBX[2][4];
+  Ed EE[3][NP]; int EM[3] = {0, 0, 0}; int EBX[3][4];
+  // mouth and overlay state (smoothed per 60 fps step)
+  float mAmt = 0, mAmtV = 0, mO = 0, mW = 0, mR = 0; bool mouthDrawn = false;
+  float ovAmt = 0; uint8_t ovShown = 0; uint32_t ovT0 = 0;
   int GL[7][3]; float glRy = 0, glRh = 0; uint32_t glRc = 0;
   inline uint16_t* px(int x, int y) { return rb + (y - cy0) * rstride + (x - cx0); }
   void drawAll() {
     fillEye(0); fillEye(1);
+    if (mouthDrawn) fillEye(2);
+    if (ovAmt > .01f) drawOverlay();
     // effects (not scaled, like the studio)
     for (auto& s : shocks) ring(SC, SC, s.x, 4, 0xFFFFFF, s.y * .8f);
     for (auto& p : parts) drawPart(p, fgx + jx, fgy + jy);
@@ -452,6 +477,92 @@ class Engine {
       Vv[i].y += (pts[i].y - C[i].y) * .32f; Vv[i].y *= .6f; C[i].y += Vv[i].y;
     }
     buildEdges(idx, C, NP);
+  }
+
+  // ---------------- the mouth (robot) ----------------
+  // One closed outline of NP points: the top lip left to right, then the bottom lip right to left, around a gentle
+  // smile curve. Closed it's a soft line; open, the top lifts a little and the bottom drops more (a "D").
+  // Wide sounds stretch it sideways and flatten it, round ones pull it narrower and taller. Same jelly springs as the
+  // eyes (a bit stiffer, so it keeps up with the words).
+  void mouth(float sx, float sy, float breathe) {
+    const int HALF = NP / 2;
+    float amt = clampf(mAmt, 0, 1.25f), open = clampf(mO, 0, 1), wd = clampf(mW, 0, 1), rd = clampf(mR, 0, 1);
+    float cxm = SC + S[MX] + fgx * .6f;
+    float cym = SC + S[Y] + S[MY] * .9f + fgy * .5f + breathe * .5f;
+    float halfW = (S[MW] * .5f + 30) * (1 + .3f * wd - .38f * rd) * amt;
+    float openH = 46 * open * (1 - .35f * wd + .25f * rd) * amt;
+    float lift = openH * (.32f + .14f * rd), drop = openH - lift;
+    float th = 5.5f * fmaxf(amt, .35f) * (1 - .4f * open);          // half the thickness of the closed line
+    float smile = (fmaxf(S[MSM], 0) * 14 + 3) * (1 - .75f * open) * amt;
+    Pt pts[NP];
+    for (int i = 0; i < HALF; i++) {
+      float u = -1 + 2.f * i / (HALF - 1), prof = sqrtf(fmaxf(0, 1 - u * u)), taper = powf(fmaxf(0, 1 - u * u), .25f);
+      float c = smile * (1 - u * u);
+      pts[i] = {cxm + halfW * u, cym + c - th * taper - lift * prof};                       // top lip
+      float v = -u;
+      pts[HALF + i] = {cxm + halfW * v, cym + c - 0 + th * taper + drop * prof};            // bottom lip, back
+    }
+    float tl = S[TILT] * PIF / 180, ct = cosf(tl), st = sinf(tl);
+    for (int i = 0; i < NP; i++) {
+      float ux = (pts[i].x - SC) * LAYOUT_SCALE, uy = (pts[i].y - SC) * LAYOUT_SCALE;
+      pts[i] = {SC + sx + ux * ct - uy * st, SC + sy + ux * st + uy * ct};
+    }
+    Pt* C = EP[2]; Pt* Vv = EV[2];
+    if (!epInit[2]) { memcpy(C, pts, sizeof(pts)); memset(Vv, 0, sizeof(Pt) * NP); epInit[2] = true; }
+    else for (int k = 0; k < steps; k++) for (int i = 0; i < NP; i++) {
+      Vv[i].x += (pts[i].x - C[i].x) * .45f; Vv[i].x *= .5f; C[i].x += Vv[i].x;
+      Vv[i].y += (pts[i].y - C[i].y) * .45f; Vv[i].y *= .5f; C[i].y += Vv[i].y;
+    }
+    buildEdges(2, C, NP);
+  }
+
+  // ---------------- overlays (robot): connecting to Wi-Fi, thinking ----------------
+  static uint32_t scaleCol(uint32_t c, float k) {
+    k = clampf(k, 0, 1);
+    return ((uint32_t)(((c >> 16) & 255) * k) << 16) | ((uint32_t)(((c >> 8) & 255) * k) << 8) | (uint32_t)((c & 255) * k);
+  }
+  void drawOverlay() {
+    float t = (nowMs - ovT0) / 1000.f, a = clampf(ovAmt, 0, 1);
+    float ox = jx * .5f, oy = jy * .5f;
+    if (ovShown == 1) {
+      // Wi-Fi: a dot and three arcs above the eyes; a soft wave of light runs from the dot outwards, over and over
+      float cx = SC + ox, cy = SC - 112 + oy, p = fmodf(t, 1.7f) / 1.7f;
+      for (int k = 0; k < 4; k++) {
+        float lit = clampf(1 - fabsf(p * 5.2f - k - .6f) * .85f, 0, 1);
+        uint32_t col = scaleCol(fcol, (.2f + .8f * lit) * a);
+        if (k == 0) { disc(cx, cy, 6, col); continue; }
+        float R = 15.f * k + 4;
+        int n = (int)(R * 1.57f / 2.6f) + 2;                 // a dot every ~2.6 px along a quarter circle
+        for (int i = 0; i <= n; i++) {
+          float ang = -2.356f + 1.571f * i / n;
+          disc(cx + cosf(ang) * R, cy + sinf(ang) * R, 3.6f, col);
+        }
+      }
+    } else if (ovShown == 2) {
+      // thinking: three dots under the eyes, bouncing one after another
+      float cy = SC + 128 + oy;
+      for (int k = 0; k < 3; k++) {
+        float ph = t * 2 * PIF / 1.15f - k * .9f, b = fmaxf(0, sinf(ph));
+        uint32_t col = scaleCol(fcol, (.32f + .68f * b) * a);
+        disc(SC + ox + (k - 1) * 30, cy - b * 9, 7.5f, col);
+      }
+    }
+  }
+  // anti-aliased filled circle (solid colour: overlapping discs of one colour don't get brighter)
+  void disc(float cx, float cy, float r, uint32_t col) {
+    int y0 = (int)floorf(cy - r - 1), y1 = (int)ceilf(cy + r + 1), x0 = (int)floorf(cx - r - 1), x1 = (int)ceilf(cx + r + 1);
+    if (measuring) { touchBox(x0, y0, x1, y1); return; }
+    y0 = maxi(y0, cy0); y1 = mini(y1, cy1); x0 = maxi(x0, cx0); x1 = mini(x1, cx1);
+    if (x1 <= x0 || y1 <= y0) return;
+    uint16_t c565 = to565(col);
+    for (int y = y0; y < y1; y++) {
+      uint16_t* row = px(0, y); float dy = y + .5f - cy;
+      for (int x = x0; x < x1; x++) {
+        float dx = x + .5f - cx, cv = r + .5f - sqrtf(dx * dx + dy * dy);
+        if (cv <= 0) continue;
+        if (cv >= 1) row[x] = c565; else blend565(row + x, c565, (int)(cv * 32 + .5f));
+      }
+    }
   }
 
   // ---------------- drawing ----------------
