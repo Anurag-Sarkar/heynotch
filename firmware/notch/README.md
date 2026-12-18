@@ -12,7 +12,7 @@ On top of that:
 
 | Part | What it does |
 |---|---|
-| Face | Your studio face on the round AMOLED. Moods, animations and effects come from the studio JSON. The eyes follow whoever it is looking at, bounce while Notch talks and swell a little while you talk. They jiggle when the head moves or you move the robot, startle at a clap, and doze off after 2 minutes with nobody around. While it connects, small Wi-Fi arcs light up above the eyes. While it thinks, three dots bounce under them. While it talks, a mouth follows the words: wide open on "aa", wide and flat on "ee", small and round on "oo", closed between words. |
+| Face | Your studio face on the round AMOLED. Moods, animations and effects come from the studio JSON. The eyes follow whoever it is looking at, bounce while Notch talks and swell a little while you talk. They jiggle when the head moves or you move the robot, startle at a clap, and doze off after 2 minutes with nobody around. While it connects, small Wi-Fi arcs light up above the eyes. While it thinks, three little lights orbit above them. It has a mouth with each mood's own expression (smile, frown, "o", smirk, "hmm"...), and while it talks the mouth follows the words: wide open on "aa", wide and flat on "ee", small and round on "oo", closed between words. The listening face comes on only after it has finished talking. |
 | Ears | Two mics with **echo cancellation**: you can say "Hey Notch" while it is talking and it stops and listens. It works out which side a voice or clap came from and turns that way. |
 | Head | Pan and tilt servos. The eyes move first and the head follows with a soft, springy overshoot. It nods, shakes, wiggles and perks up, bobs while it talks, breathes, droops when sad or asleep, and looks around when bored. |
 | Camera | Person detection on the Grove Vision AI V2. It notices when someone **sits down** and when they **leave**, and follows you in spells. It sends **photos** to the server on arrival, every ~30 min while you're there, and whenever the server asks. |
@@ -99,7 +99,7 @@ Type `help` for the full list.
 - `list`, `mood <name>`, `anim <name>`, `fx <name>`, `boop`, `sleep`
 - `doze <s>`: how long alone before it falls asleep
 - `brightness`, `face stats`, `send dma|fast|slow`, `sync on|off`
-- `mouth off|talking|always`: the talking mouth (default: only while talking; saved)
+- `mouth always|talking|off`: the mouth (default: always, with each mood's expression; `talking` = only while it talks; saved)
 - `test wifi` / `test think` / `test off`: show the connecting or thinking animation now, to see it
 - Feel of the jiggle: `wobble`, `jelly`, `tilt`, `bounce`, `hz`, `reach`, `stretch`, `feel`, `kick`
 - Motion sensor: `imu show|hide|flipx|flipy|swap`

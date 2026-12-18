@@ -37,7 +37,8 @@ volatile float talk = 0, listen = 0;   // 0..1
 // the talking mouth: on while Notch speaks; open / wide / round follow its voice (audio.h lipOpen/lipWide/lipRound)
 volatile bool mouthOn = false;
 volatile float mouthOpen = 0, mouthWide = 0, mouthRound = 0;
-int mouthMode = 1;                     // 0 = never, 1 = while talking, 2 = always (saved: `mouth off|talking|always`)
+int mouthMode = 2;                     // 0 = never, 1 = only while talking, 2 = always, with each mood's own mouth
+                                       // (saved: `mouth off|talking|always`)
 volatile uint8_t overlay = 0;          // 0 = none, 1 = connecting to Wi-Fi, 2 = thinking (set by the sketch)
 volatile uint8_t overlayTest = 0;      // `test wifi` / `test think`: show one now, whatever the sketch says (0 = off)
 volatile uint32_t statusColor = 0;     // small dot at the bottom: 0 = none (all fine)
@@ -362,7 +363,7 @@ void begin() {
   cmdQ = xQueueCreate(24, sizeof(Cmd));
   for (int i = 0; i < 2; i++) { freeBand[i] = xSemaphoreCreateBinary(); xSemaphoreGive(freeBand[i]); }
   frameDone = xSemaphoreCreateBinary();
-  { Preferences pr; pr.begin("notchface", true); sendMode = pr.getInt("send", SEND_DMA); mouthMode = pr.getInt("mouth", 1); pr.end(); }
+  { Preferences pr; pr.begin("notchface", true); sendMode = pr.getInt("send", SEND_DMA); mouthMode = pr.getInt("mouth", 2); pr.end(); }
   if (!dmaBegin() && sendMode == SEND_DMA) sendMode = SEND_FAST;
   xTaskCreatePinnedToCore(sendTask, "send", 4096, nullptr, 7, nullptr, 0);   // mostly waits for the DMA: high priority keeps frames on time
   loadFace();

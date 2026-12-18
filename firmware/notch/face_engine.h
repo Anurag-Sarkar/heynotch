@@ -179,8 +179,11 @@ class Engine {
       for (int i = 0; i < 3; i++) { VCOL[i] += (TCOL[i] - SCOL[i]) * .06f; VCOL[i] *= .7f; SCOL[i] += VCOL[i]; }
       // mouth: pops in with a little bounce when Notch starts talking, shrinks away after; opens fast, closes softer
       float want = mouthMode == 2 || (mouthMode == 1 && mouthOn) ? 1.f : 0.f;
-      if (sleeping) want = 0;
       mAmtV += (want - mAmt) * .16f; mAmtV *= .72f; mAmt += mAmtV;
+      mTk += ((mouthOn ? 1.f : 0.f) - mTk) * .22f;            // 0 = resting mouth, 1 = talking mouth
+      const MouthRest& R = rest(sleeping ? std::string("asleep") : mouthMood);
+      rS += (R.smile - rS) * .12f; rO += (R.open - rO) * .12f; rWd += (R.width - rWd) * .12f;
+      rRd += (R.round - rRd) * .12f; rSk += (R.skew - rSk) * .12f; rDx += (R.dx - rDx) * .12f;
       float to = mouthOn ? clampf(mouthOpen, 0, 1) : 0;
       mO += (to - mO) * (to > mO ? .6f : .32f);
       mW += ((mouthOn ? mouthWide : 0) - mW) * .3f;
@@ -305,7 +308,11 @@ class Engine {
   struct Ed { float y0, y1, x0, k; int8_t d; };
   Ed EE[3][NP]; int EM[3] = {0, 0, 0}; int EBX[3][4];
   // mouth and overlay state (smoothed per 60 fps step)
-  float mAmt = 0, mAmtV = 0, mO = 0, mW = 0, mR = 0; bool mouthDrawn = false;
+  float mAmt = 0, mAmtV = 0, mO = 0, mW = 0, mR = 0, mTk = 0; bool mouthDrawn = false;
+  // the resting mouth of the current mood (smoothed): smile (-1 frown .. 1 big smile), open, width, round,
+  // skew (one corner up: a smirk), dx (sideways)
+  float rS = .3f, rO = 0, rWd = 1, rRd = 0, rSk = 0, rDx = 0;
+  std::string mouthMood = "neutral"; int restIdx = -1; std::string restFor;
   float ovAmt = 0; uint8_t ovShown = 0; uint32_t ovT0 = 0;
   int GL[7][3]; float glRy = 0, glRh = 0; uint32_t glRc = 0;
   inline uint16_t* px(int x, int y) { return rb + (y - cy0) * rstride + (x - cx0); }
@@ -325,6 +332,7 @@ class Engine {
   static uint32_t rgb(float r, float g, float b) { return ((uint32_t)clampf(r, 0, 255) << 16) | ((uint32_t)clampf(g, 0, 255) << 8) | (uint32_t)clampf(b, 0, 255); }
 
   void target(const Mood& o, int st) {
+    if (!o.name.empty()) mouthMood = o.name;
     memcpy(T, o.p, sizeof(T));
     TCOL[0] = (o.color >> 16) & 255; TCOL[1] = (o.color >> 8) & 255; TCOL[2] = o.color & 255;
     shape = o.shape < NSHAPE ? o.shape : (uint8_t)SH_ROUND;
@@ -484,23 +492,57 @@ class Engine {
   // smile curve. Closed it's a soft line; open, the top lifts a little and the bottom drops more (a "D").
   // Wide sounds stretch it sideways and flatten it, round ones pull it narrower and taller. Same jelly springs as the
   // eyes (a bit stiffer, so it keeps up with the words).
+  // each mood's resting mouth (when Notch isn't talking). Unknown moods (your own from the studio) get a soft smile.
+  struct MouthRest { const char* mood; float smile, open, width, round, skew, dx; };
+  const MouthRest& rest(const std::string& name) {
+    static const MouthRest T[] = {
+      {"neutral", .3f, 0, 1, 0, 0, 0},       {"happy", .75f, 0, 1, 0, 0, 0},      {"joy", .85f, .45f, 1.05f, 0, 0, 0},
+      {"content", .5f, 0, .8f, 0, 0, 0},     {"pill", .3f, 0, .9f, 0, 0, 0},      {"blink", .3f, 0, 1, 0, 0, 0},
+      {"sad", -.6f, 0, .8f, 0, 0, 0},        {"cry", -.8f, .2f, .85f, 0, 0, 0},  {"angry", -.35f, 0, .75f, 0, 0, 0},
+      {"furious", -.55f, .25f, .9f, 0, 0, 0}, {"surprised", 0, .55f, .5f, 1, 0, 0}, {"scared", -.3f, .35f, .65f, .6f, 0, 0},
+      {"sleepy", .05f, 0, .55f, 0, 0, 0},    {"asleep", 0, .2f, .35f, 1, 0, 0},   {"suspicious", .05f, 0, .7f, 0, .6f, 10},
+      {"smug", .45f, 0, .9f, 0, .7f, 12},    {"bored", -.05f, 0, .6f, 0, -.2f, 0}, {"look left", .3f, 0, .9f, 0, 0, -10},
+      {"look right", .3f, 0, .9f, 0, 0, 10}, {"look up", .3f, .08f, .8f, .4f, 0, 0}, {"curious", 0, .15f, .5f, .7f, 0, 0},
+      {"confused", -.15f, 0, .7f, 0, -.6f, -6}, {"dizzy", 0, .25f, .6f, .5f, .4f, 0}, {"love", .8f, 0, .9f, 0, 0, 0},
+      {"excited", .9f, .55f, 1.05f, 0, 0, 0}, {"wink", .7f, 0, .9f, 0, .25f, 4},  {"listening", .2f, .08f, .7f, .5f, 0, 0},
+      {"talking", .3f, 0, 1, 0, 0, 0},       {"thinking", -.05f, 0, .5f, 0, .55f, 14}, {"shy", .45f, 0, .5f, 0, 0, 0},
+      {"squint", .5f, 0, 1, 0, 0, 0},        {"dead", 0, 0, .8f, 0, 0, 0},
+    };
+    static const MouthRest DEF = {"", .3f, 0, 1, 0, 0, 0};
+    if (name != restFor) {                   // cache the lookup: the name only changes with the mood
+      restFor = name; restIdx = -1;
+      for (int i = 0; i < (int)(sizeof(T) / sizeof(T[0])); i++) if (name == T[i].mood) { restIdx = i; break; }
+    }
+    return restIdx >= 0 ? T[restIdx] : DEF;
+  }
+
+  // One closed outline of NP points: the top lip left to right, then the bottom lip right to left, around a curve
+  // (a smile, or a frown when it bends the other way). Closed it's a soft line; open, the top lifts a little and the
+  // bottom drops more (a "D"). Wide sounds stretch it sideways and flatten it, round ones pull it narrower and taller.
+  // Resting, each mood has its own mouth; talking, the voice drives it (the mood still bends it a little).
+  // Same jelly springs as the eyes (a bit stiffer, so it keeps up with the words).
   void mouth(float sx, float sy, float breathe) {
     const int HALF = NP / 2;
-    float amt = clampf(mAmt, 0, 1.25f), open = clampf(mO, 0, 1), wd = clampf(mW, 0, 1), rd = clampf(mR, 0, 1);
-    float cxm = SC + S[MX] + fgx * .6f;
+    float amt = clampf(mAmt, 0, 1.25f), tk = clampf(mTk, 0, 1);
+    float open = clampf(rO * (1 - tk) + mO * tk, 0, 1);
+    float wd = clampf(mW * tk, 0, 1), rd = clampf(rRd * (1 - tk) + mR * tk, 0, 1);
+    float widthK = rWd * (1 - tk) + 1 * tk;
+    float skew = rSk * (1 - tk), dx = rDx * (1 - tk);
+    if (ovShown == 2) dx += sinf(nowMs / 420.f) * 4 * ovAmt;      // thinking: "hmm", side to side
+    float cxm = SC + S[MX] + dx + fgx * .6f;
     float cym = SC + S[Y] + S[MY] * .9f + fgy * .5f + breathe * .5f;
-    float halfW = (S[MW] * .5f + 30) * (1 + .3f * wd - .38f * rd) * amt;
+    float halfW = (S[MW] * .5f + 30) * widthK * (1 + .3f * wd - .38f * rd) * amt;
     float openH = 46 * open * (1 - .35f * wd + .25f * rd) * amt;
     float lift = openH * (.32f + .14f * rd), drop = openH - lift;
     float th = 5.5f * fmaxf(amt, .35f) * (1 - .4f * open);          // half the thickness of the closed line
-    float smile = (fmaxf(S[MSM], 0) * 14 + 3) * (1 - .75f * open) * amt;
+    float smile = rS * (1 - .25f * tk) * 17 * (1 - .75f * open) * amt;  // + = smile (middle lower), - = frown
     Pt pts[NP];
     for (int i = 0; i < HALF; i++) {
       float u = -1 + 2.f * i / (HALF - 1), prof = sqrtf(fmaxf(0, 1 - u * u)), taper = powf(fmaxf(0, 1 - u * u), .25f);
-      float c = smile * (1 - u * u);
+      float c = smile * (1 - u * u) - skew * 8 * u;                 // skew lifts the right corner (a smirk)
       pts[i] = {cxm + halfW * u, cym + c - th * taper - lift * prof};                       // top lip
-      float v = -u;
-      pts[HALF + i] = {cxm + halfW * v, cym + c - 0 + th * taper + drop * prof};            // bottom lip, back
+      float v = -u, cv = smile * (1 - v * v) - skew * 8 * v;
+      pts[HALF + i] = {cxm + halfW * v, cym + cv + th * taper + drop * prof};               // bottom lip, back
     }
     float tl = S[TILT] * PIF / 180, ct = cosf(tl), st = sinf(tl);
     for (int i = 0; i < NP; i++) {
@@ -539,12 +581,17 @@ class Engine {
         }
       }
     } else if (ovShown == 2) {
-      // thinking: three dots under the eyes, bouncing one after another
-      float cy = SC + 128 + oy;
+      // thinking: three small lights orbiting above the eyes, each with a fading tail; the far side of the orbit is
+      // smaller and dimmer, so it reads as round, like a little thought spinning
+      float cx = SC + ox, cy = SC - 168 + oy;              // above where the eyes go when they look up
       for (int k = 0; k < 3; k++) {
-        float ph = t * 2 * PIF / 1.15f - k * .9f, b = fmaxf(0, sinf(ph));
-        uint32_t col = scaleCol(fcol, (.32f + .68f * b) * a);
-        disc(SC + ox + (k - 1) * 30, cy - b * 9, 7.5f, col);
+        for (int j = 5; j >= 0; j--) {                       // tail first, head last
+          float ang = t * 2 * PIF / 1.5f + k * 2 * PIF / 3 - j * .16f;
+          float depth = (sinf(ang) + 1) * .5f;                // 0 = far side, 1 = near side
+          float r = (3.2f + 4.6f * depth) * (1 - j * .12f);
+          float lit = (.5f + .5f * depth) * (1 - j * .14f);
+          disc(cx + cosf(ang) * 44, cy + sinf(ang) * 14, r, scaleCol(fcol, lit * a));
+        }
       }
     }
   }

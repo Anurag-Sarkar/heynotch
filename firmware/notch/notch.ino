@@ -64,6 +64,7 @@ uint32_t voiceBytes = 0, voiceStartMs = 0;   // how much of Notch's voice arrive
 // or says it wasn't for it). Shown as the "thinking" face plus three bouncing dots.
 bool turnOpen = false; uint32_t turnAt = 0, replyAt = 0;
 bool everReady = false;                       // signed in at least once since start-up (the Wi-Fi animation stops)
+char speechMood[24] = "";                     // the emotion of what Notch is saying: its face until it has finished
 void openTurn() { turnOpen = true; turnAt = millis(); replyAt = 0; }
 void closeTurn() { turnOpen = false; replyAt = 0; }
 enum Mode { CMD, MEETING, WAKE_POS, WAKE_NEG, LIVE };
@@ -185,7 +186,6 @@ void startRecording(StartKind kind = START_PLAIN) {
   recStart = millis();
   peak = 0;
   screen::poke();
-  if (mode == CMD || mode == LIVE) screen::base("listening");
   if (mode == CMD) Serial.println("Listening...");
   else if (mode == LIVE) Serial.println("Hands-free chat: just talk. Tap = interrupt / end.");
   else if (mode == WAKE_POS) Serial.println("Say \"Hey Notch\", pause ~1 s, repeat. Vary distance and tone.");
@@ -194,12 +194,16 @@ void startRecording(StartKind kind = START_PLAIN) {
 }
 void stopRecording() {
   recording = false;
+  // what kind of recording this was, BEFORE a hands-free chat hands the mode back (it was push-to-talk only if it
+  // was CMD all along: a "Hey Notch" chat started in CMD mode is LIVE while it runs)
+  bool pushToTalk = mode == CMD;
+  bool chat = mode == LIVE;
   if (wakeSession) { wakeSession = false; mode = modeBeforeWake; }
-  screen::base("neutral");
-  if (mode == CMD) { screen::mood("thinking", 8000); openTurn(); }
+  if (pushToTalk) { screen::mood("thinking", 8000); openTurn(); }   // only then is an answer on its way
   ws->sendTXT("{\"type\":\"end\"}");
-  Serial.printf(mode == CMD ? "Sent %.1f s of audio (peak level %ld). Waiting for text...\n" : "Stopped after %.1f s (peak %ld).\n",
-                (millis() - recStart) / 1000.0, (long)peak);
+  if (pushToTalk) Serial.printf("Sent %.1f s of audio (peak level %ld). Waiting for the answer...\n", (millis() - recStart) / 1000.0, (long)peak);
+  else if (chat) Serial.printf("Chat ended after %.1f s.\n", (millis() - recStart) / 1000.0);
+  else Serial.printf("Stopped after %.1f s (peak %ld).\n", (millis() - recStart) / 1000.0, (long)peak);
 }
 // a hands-free chat: after "Hey Notch" (viaWake), or touch-and-hold (no wake word)
 void startChat(bool viaWake) {
@@ -236,7 +240,6 @@ void sendStatus() {
 void setMuted(bool on, bool tell) {
   micMuted = on;
   if (on && recording) stopRecording();
-  screen::base(on ? "sleepy" : "neutral");
   if (!on) screen::mood("happy", 1500);
   Serial.println(on ? "Microphone OFF (muted)" : "Microphone ON");
   if (tell && connected) ws->sendTXT(on ? "{\"type\":\"muted\",\"on\":true}" : "{\"type\":\"muted\",\"on\":false}");
@@ -366,7 +369,10 @@ void onServerText(const char* p, size_t length) {
   if (isType(p, "reply")) replyAt = millis();
   if (isType(p, "ignored") || isType(p, "error") || isType(p, "stop")) closeTurn();
   {  // the emotion Haiku picked
-    if (jsonStr(p, "emotion", s, sizeof(s)) && s[0]) { screen::mood(s, 5000); motion::moodLean(s); }
+    if (jsonStr(p, "emotion", s, sizeof(s)) && s[0]) {
+      screen::mood(s, 5000); motion::moodLean(s);
+      if (strcmp(s, "listening") && strcmp(s, "thinking")) strlcpy(speechMood, s, sizeof(speechMood));
+    }
     else if (isType(p, "error")) screen::mood("sad", 2500);
     if (isType(p, "reply") && random(100) < 40) motion::gesture(motion::G_NOD);
   }
@@ -381,7 +387,7 @@ void onWsEvent(WStype_t type, uint8_t* payload, size_t length) {
       linked = true; connected = false;
       Serial.println("[ws] connected to the server, signing in");
       if (speaking) { speaking = false; audio::clear(); }
-      if (recording) { recording = false; if (wakeSession) { wakeSession = false; mode = modeBeforeWake; } screen::base("neutral"); }
+      if (recording) { recording = false; if (wakeSession) { wakeSession = false; mode = modeBeforeWake; }  }
       break;
     case WStype_DISCONNECTED:
       connected = false; linked = false; closeTurn();
@@ -657,6 +663,16 @@ void senses() {
   // thinking ends when it talks; a reply that came as text only (no voice) ends it after a few seconds
   if (turnOpen && (now - turnAt > 25000 || (replyAt && !spk && now - replyAt > 4000))) closeTurn();
   bool thinking = turnOpen && !spk && !micMuted;
+  // the face it rests on (a mood from the server shows on top for a few seconds, then it comes back to this):
+  // talking = the reply's own emotion, all the way to its last word; listening only AFTER it has finished,
+  // so the "I'm listening" face means it really is listening now
+  bool saying = spk || now - audio::lastSoundMs < 250;
+  const char* rest = micMuted ? "sleepy" : saying ? (speechMood[0] ? speechMood : "neutral")
+                   : (recording && (mode == CMD || mode == LIVE)) ? "listening" : "neutral";
+  static char lastRest[24] = "";
+  if (strcmp(rest, lastRest)) { strlcpy(lastRest, rest, sizeof(lastRest)); screen::base(rest); }
+  if (!saying && !turnOpen) speechMood[0] = 0;
+  if (thinking) motion::attend(motion::S_SERVER, sinf(now / 900.0f) * 14, 10, 300);   // pondering: up, side to side
   bool wifiDown = WiFi.status() != WL_CONNECTED;
   bool connecting = wifiDown || (!everReady && now < 60000);
   screen::overlay = connecting ? 1 : thinking ? 2 : 0;
