@@ -28,6 +28,7 @@
 #include "motion.h"
 #include "audio.h"
 #include "vision.h"
+#include "activity.h"         // the bigger scenes from the activity pack (reading, juggling, bubbles...)
 
 namespace life {
 
@@ -49,6 +50,14 @@ int cur = NONE, step = 0;
 uint32_t next = 0, nextIdle = 0, nextMuse = 0, lastDo[NB] = {0};
 uint32_t humUntil = 0;                   // the mouth moves while it hums
 bool dancingNow = false; uint32_t danceSince = 0, nextNotes = 0; bool songMused = false;
+// "Notch, dance!": it listens for a song this long; dances the moment it hears one, else tells the server no music came
+uint32_t danceAskUntil = 0, nextAskLook = 0; bool danceAsked = false, danceByAsk = false;
+void requestDance(uint32_t ms) {
+  danceAsked = true; danceAskUntil = millis() + ms; nextAskLook = 0;
+  activity::stop(); cur = 0;
+  screen::mood("excited", 2500);
+  Serial.printf("[life] asked to dance: listening for music for %lu s\n", (unsigned long)(ms / 1000));
+}
 
 // what the sketch tells it every loop
 struct Ctx {
@@ -123,7 +132,7 @@ int run(int b, int s, uint32_t now) {
       if (s == 0) { screen::mood("happy", 3000); gesture(G_PERK); screen::fx("sparkle"); return 600; }
       gesture(G_WIGGLE); return -1;
     case PEEKABOO:
-      if (s == 0) { screen::mood("surprised", 900); gesture(G_PERK); screen::fx("exclaim"); return 1000; }
+      if (s == 0) { screen::mood("surprised", 900); gesture(G_PERK); return 1000; }
       screen::mood("joy", 2200); screen::anim("Squint smile"); gesture(G_WIGGLE); return -1;
     case CHECKIN:
       if (s == 0) { if (vision::seen) attend(S_PERSON, vision::personAbsYaw, vision::personAbsPitch, 2500); screen::mood("love", 2500); return 900; }
@@ -168,9 +177,27 @@ void tick(const Ctx& c) {
   uint32_t now = c.now;
   if (!nextIdle) { nextIdle = now + random(everyMin, everyMax + 1) * 1000UL; nextMuse = now + museMin * 60000UL; }
   // dancing to music: whenever music plays and it's free (it stops the moment something else needs it)
-  bool wantDance = on && audio::music && !c.busy && !screen::eng.isAsleep();
-  if (wantDance && !dancingNow) { dancingNow = true; danceSince = now; screen::mood("joy", 0); screen::fx("notes"); nextNotes = now + 3500; songMused = false; }
-  if (!wantDance && dancingNow) { dancingNow = false; screen::mood("happy", 1500); }
+  // asked to dance: wait for a song (ears up, looking around a little), then dance, or give up and say so
+  if (danceAsked) {
+    if (audio::music && !c.busy) {
+      danceAsked = false; danceByAsk = true;
+      if (send) send("{\"type\":\"dance_result\",\"result\":\"dancing\"}");
+    } else if ((int32_t)(now - danceAskUntil) >= 0) {
+      danceAsked = false;
+      screen::mood("sad", 2500);
+      if (send) send("{\"type\":\"dance_result\",\"result\":\"no_music\"}");
+      Serial.println("[life] no music came: not dancing");
+    } else if (!c.busy && now > nextAskLook) {
+      nextAskLook = now + 4000;
+      screen::mood("curious", 3500); motion::attend(motion::S_SERVER, random(2) ? 15 : -15, 8, 1500);   // "where's the music?"
+    }
+  }
+  bool wantDance = (on || danceByAsk) && audio::music && !c.busy && !screen::eng.isAsleep();
+  if (wantDance && !dancingNow) {
+    dancingNow = true; danceSince = now; activity::stop(); cur = NONE;
+    screen::mood("joy", 0); screen::fx("notes"); nextNotes = now + 3500; songMused = danceByAsk;   // asked: no extra remark
+  }
+  if (!wantDance && dancingNow) { dancingNow = false; danceByAsk = false; screen::mood("happy", 1500); }
   motion::dancing = dancingNow;
   if (dancingNow) {
     screen::poke();
@@ -179,7 +206,10 @@ void tick(const Ctx& c) {
     else if (now - danceSince > 25000) songMused = true;
     return;
   }
+  activity::tick(now, c.busy || danceAsked);
+  if (danceAsked) return;
   if (!on || c.busy) { if (c.busy && cur != NONE) cur = NONE; return; }
+  if (activity::running()) return;
   // the one it's doing now
   if (cur != NONE) {
     if ((int32_t)(now - next) < 0) return;
@@ -193,8 +223,10 @@ void tick(const Ctx& c) {
   // something on its own
   if ((int32_t)(now - nextIdle) >= 0) {
     nextIdle = now + random(everyMin, everyMax + 1) * 1000UL;
-    int b = pick(c);
-    if (b != NONE) start(b, now);
+    bool alone = !vision::present && c.quietFor > 10 * 60000UL;
+    int a = random(100) < 60 ? activity::pick(now, vision::present, alone) : -1;
+    if (a >= 0) activity::start(a, now);
+    else { int b = pick(c); if (b != NONE) start(b, now); }
   }
   // now and then, a line of its own (the server decides what, or nothing)
   if (museMin && c.connected && !c.muted && (int32_t)(now - nextMuse) >= 0) {
@@ -208,7 +240,7 @@ void arrived(uint32_t now) { if (cur == NONE || cur == PEEK || cur == LOOK) { cu
 void left(uint32_t now) { trigger(MISS, now); }
 bool humming(uint32_t now) { return (int32_t)(humUntil - now) > 0 && audio::busy(); }
 
-void begin() { loadPrefs(); }
+void begin() { loadPrefs(); activity::begin(); }
 
 void printStatus() {
   Serial.printf("life %s, sounds %s, something every %d-%d s, a line of its own every ~%d min%s | music: %s (%.0f%% sound, beat %.2f, %lu ms) | doing: %s\n",
@@ -219,6 +251,8 @@ void printStatus() {
 
 bool command(const String& c) {
   if (c == "music show") { audio::musicShow = !audio::musicShow; return true; }
+  if (activity::command(c)) return true;
+  if (c == "dance") { requestDance(30000); return true; }
   if (!c.startsWith("life")) return false;
   String a = c.substring(4); a.trim();
   if (a == "") { printStatus(); Serial.print("things: "); for (int b = 1; b < NB; b++) Serial.printf("%s, ", NAMES[b]); Serial.println("dance (when music plays)"); return true; }

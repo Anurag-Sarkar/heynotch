@@ -46,17 +46,27 @@ volatile bool showStats = false;
 volatile float fps = 0;
 
 // ---- commands to the drawing task ----
-enum CmdKind : uint8_t { C_MOOD, C_ANIM, C_FX, C_BOOP, C_TOUCH, C_SLEEP, C_TEXT, C_TEXT_OFF, C_BRIGHT, C_BASE, C_JSON, C_IDLE, C_ANTICS, C_SLEEP_AFTER, C_LIST, C_END_THINK };
-struct Cmd { CmdKind k; uint32_t ms; char a[40]; };
+enum CmdKind : uint8_t { C_MOOD, C_ANIM, C_FX, C_BOOP, C_TOUCH, C_SLEEP, C_TEXT, C_TEXT_OFF, C_BRIGHT, C_BASE, C_JSON, C_IDLE, C_ANTICS, C_SLEEP_AFTER, C_LIST, C_END_THINK,
+               C_PROP_SHOW, C_PROP_IMG, C_PROP_MOVE, C_PROP_BOB, C_PROP_HIDE, C_PROP_TRACK, C_MARKS };
+struct Cmd { CmdKind k; uint32_t ms; char a[40]; float f[5]; const void* p; };
 QueueHandle_t cmdQ;
 String* pendingJson = nullptr;          // a whole face file to load (owned by the drawing task once queued)
 char textLines[3][48];
 
-void post(CmdKind k, const char* a = "", uint32_t ms = 0) {
+void post(CmdKind k, const char* a = "", uint32_t ms = 0, const void* p = nullptr, float f0 = 0, float f1 = 0, float f2 = 0,
+          float f3 = 0, float f4 = 0) {
   if (!cmdQ) return;
-  Cmd c; c.k = k; c.ms = ms; strlcpy(c.a, a ? a : "", sizeof(c.a));
+  Cmd c; c.k = k; c.ms = ms; strlcpy(c.a, a ? a : "", sizeof(c.a)); c.p = p;
+  c.f[0] = f0; c.f[1] = f1; c.f[2] = f2; c.f[3] = f3; c.f[4] = f4;
   xQueueSend(cmdQ, &c, 0);
 }
+// props (activity.h): small pictures over the face. The sprite must stay in memory while it's shown (the pack does).
+void propShow(const char* id, const face::Engine::Sprite* s, float x, float y, float scale, int mode) { post(C_PROP_SHOW, id, 0, s, x, y, scale, mode); }
+void propImg(const char* id, const face::Engine::Sprite* s) { post(C_PROP_IMG, id, 0, s); }
+void propMove(const char* id, float x, float y, uint32_t ms, int ease, float arc) { post(C_PROP_MOVE, id, ms, nullptr, x, y, (float)ease, arc); }
+void propBob(const char* id, float amp, float ms) { post(C_PROP_BOB, id, 0, nullptr, amp, ms); }
+void propHide(const char* id, int mode) { post(C_PROP_HIDE, id, 0, nullptr, (float)mode); }
+void propTrack(const char* id) { post(C_PROP_TRACK, id); }
 
 // ---- the server's emotion names (Haiku picks them) -> a studio mood + a little animation for big feelings ----
 struct Feel { const char *name, *mood, *anim; };
@@ -285,6 +295,13 @@ void handle(const Cmd& c) {
     case C_ANTICS: eng.antics = c.a[0] == '1'; break;
     case C_SLEEP_AFTER: eng.sleepAfterMs = c.ms; break;
     case C_LIST: printList(); break;            // the engine's lists belong to this task
+    case C_PROP_SHOW: eng.propShow(c.a, (const face::Engine::Sprite*)c.p, c.f[0], c.f[1], c.f[2], (int)c.f[3]); break;
+    case C_PROP_IMG: eng.propImg(c.a, (const face::Engine::Sprite*)c.p); break;
+    case C_PROP_MOVE: eng.propMove(c.a, c.f[0], c.f[1], c.ms, (int)c.f[2], c.f[3]); break;
+    case C_PROP_BOB: eng.propBob(c.a, c.f[0], c.f[1]); break;
+    case C_PROP_HIDE: eng.propHide(c.a, (int)c.f[0]); break;
+    case C_PROP_TRACK: eng.propTrack(c.a); break;
+    case C_MARKS: eng.fxBlock = c.ms ? 0 : (1u << face::FX_SHOCK) | (1u << face::FX_EXCLAIM) | (1u << face::FX_QUESTION); break;
     case C_END_THINK: if (!strcmp(eng.moodName(), "thinking")) { moodUntil = 0; eng.setMoodByName(baseMood); } break;
     case C_JSON: if (pendingJson) { if (loadText(pendingJson->c_str(), pendingJson->length(), "a pasted face")) saveFace(*pendingJson); delete pendingJson; pendingJson = nullptr; } break;
   }
@@ -360,10 +377,12 @@ void begin() {
   for (int i = 0; i < 2; i++) bands[i] = (uint16_t*)heap_caps_malloc(face::SW * BAND_ROWS * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
   if (!bands[0] || !bands[1]) { Serial.println("[screen] not enough internal memory for the face strips"); return; }
   jobQ = xQueueCreate(2, sizeof(Job));
-  cmdQ = xQueueCreate(24, sizeof(Cmd));
+  cmdQ = xQueueCreate(32, sizeof(Cmd));
   for (int i = 0; i < 2; i++) { freeBand[i] = xSemaphoreCreateBinary(); xSemaphoreGive(freeBand[i]); }
   frameDone = xSemaphoreCreateBinary();
-  { Preferences pr; pr.begin("notchface", true); sendMode = pr.getInt("send", SEND_DMA); mouthMode = pr.getInt("mouth", 2); pr.end(); }
+  bool marks = false;
+  { Preferences pr; pr.begin("notchface", true); sendMode = pr.getInt("send", SEND_DMA); mouthMode = pr.getInt("mouth", 2); marks = pr.getBool("marks", false); pr.end(); }
+  if (marks) eng.fxBlock = 0;
   if (!dmaBegin() && sendMode == SEND_DMA) sendMode = SEND_FAST;
   xTaskCreatePinnedToCore(sendTask, "send", 4096, nullptr, 7, nullptr, 0);   // mostly waits for the DMA: high priority keeps frames on time
   loadFace();
@@ -400,6 +419,12 @@ bool command(const String& c) {
     mouthMode = c == "mouth off" ? 0 : c == "mouth always" ? 2 : 1;
     Preferences pr; pr.begin("notchface", false); pr.putInt("mouth", mouthMode); pr.end();
     Serial.printf("mouth: %s (saved)\n", mouthMode == 0 ? "off" : mouthMode == 2 ? "always" : "while talking");
+    return true;
+  }
+  if (c == "marks on" || c == "marks off") {   // the studio's shock ring, "!" and "?" on moods and animations
+    bool on = c == "marks on"; post(C_MARKS, "", on ? 1 : 0);
+    Preferences pr; pr.begin("notchface", false); pr.putBool("marks", on); pr.end();
+    Serial.printf("ring / ! / ? from moods and animations: %s (saved)\n", on ? "on" : "off");
     return true;
   }
   if (c == "test wifi" || c == "test think" || c == "test off") {   // see the overlays without waiting for them

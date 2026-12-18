@@ -441,6 +441,51 @@ void choo(float dur, float volume) {
   }
 }
 
+// ---- named sounds for activities (activity.h): all made here, nothing to store ----
+const float HUM1[][2] = {{392, .22f}, {440, .22f}, {494, .3f}, {0, .08f}, {440, .2f}, {392, .4f}};
+const float HUM2[][2] = {{523, .18f}, {587, .18f}, {659, .36f}, {0, .1f}, {587, .18f}, {523, .18f}, {494, .42f}};
+const float HUM3[][2] = {{330, .3f}, {392, .2f}, {440, .2f}, {392, .3f}, {0, .1f}, {330, .5f}};
+void wavFile(const char* path, float gain);           // below: a 16-bit mono WAV from the robot's flash
+// true if it knows the sound. volume: 0..1 of a normal "pop" (the server's volume applies on top)
+bool sound(const char* n, float volume = 1) {
+  float v = 4200 * volume * localGain;
+  auto is = [&](const char* k) { return !strcmp(n, k); };
+  if (!strncmp(n, "file:", 5)) { wavFile(n + 5, volume); return true; }
+  if (is("pop")) glide(600, 1400, .05f, v);
+  else if (is("ding")) { const float N[][3] = {{1568, .35f, 0}}; playNotes(N, 1, v * .8f); }
+  else if (is("boing")) { glide(180, 520, .16f, v); glide(520, 240, .18f, v * .8f); }
+  else if (is("page")) { glide(2600, 1400, .13f, v * .55f, .9f); }
+  else if (is("whoosh")) { glide(300, 900, .32f, v * .7f, .95f); }
+  else if (is("tick")) glide(2200, 1900, .015f, v * .7f);
+  else if (is("click")) glide(1500, 900, .02f, v * .8f);
+  else if (is("beep")) glide(1000, 1000, .08f, v * .7f);
+  else if (is("beeps")) { glide(880, 880, .07f, v * .6f); glide(1175, 1175, .07f, v * .6f); glide(1568, 1568, .1f, v * .6f); }
+  else if (is("zap")) glide(1800, 180, .22f, v * .7f, .2f);
+  else if (is("snore")) { glide(90, 130, .7f, v * .8f, .55f); }
+  else if (is("chomp")) { choo(.06f, v * 1.2f); glide(200, 150, .05f, v * .5f); }
+  else if (is("slurp")) glide(300, 950, .38f, v * .7f, .55f);
+  else if (is("whistle")) { glide(1200, 1900, .28f, v * .6f); glide(1900, 1300, .3f, v * .6f); }
+  else if (is("splash")) choo(.45f, v * 1.4f);
+  else if (is("ring")) { for (int i = 0; i < 6; i++) glide(i & 1 ? 1800 : 1400, i & 1 ? 1800 : 1400, .06f, v * .55f); }
+  else if (is("tada")) { const float N[][3] = {{523, .1f, .02f}, {659, .1f, .02f}, {784, .1f, .02f}, {1047, .35f, 0}}; playNotes(N, 4, v * .9f); }
+  else if (is("buzz")) glide(210, 250, .5f, v * .45f, .25f);
+  else if (is("clap")) { choo(.03f, v * 1.5f); }
+  else if (is("drum")) glide(120, 45, .16f, v * 1.1f, .1f);
+  else if (is("bubble")) glide(400, 950, .06f, v * .7f);
+  else if (is("sparkle")) { const float N[][3] = {{1568, .08f, 0}, {2093, .08f, 0}, {2637, .16f, 0}}; playNotes(N, 3, v * .6f); }
+  else if (is("aww")) glide(520, 290, .5f, v * .7f, .15f);
+  else if (is("yay")) { glide(420, 820, .22f, v * .8f, .1f); glide(820, 880, .18f, v * .8f, .1f); }
+  else if (is("oops")) { glide(700, 420, .16f, v * .7f); glide(520, 360, .16f, v * .7f); }
+  else if (is("shutter")) { glide(1500, 900, .02f, v * .8f); choo(.05f, v * .8f); }
+  else if (is("ahh")) glide(330, 430, .35f, v * .5f, .35f);
+  else if (is("choo")) choo(.34f, v * 1.2f);
+  else if (is("hiccup")) glide(900, 1250, .07f, v * .6f);
+  else if (is("om")) { const float N[][2] = {{131, 2.2f}}; hum(N, 1, v * .6f); }
+  else if (is("hum")) { int t = esp_random() % 3; if (t == 0) hum(HUM1, 6, v * .6f); else if (t == 1) hum(HUM2, 7, v * .6f); else hum(HUM3, 6, v * .6f); }
+  else return false;
+  return true;
+}
+
 void micTask(void*) {
   aec_handle_t* aec = nullptr;
   int aecMadeCh = 0;
@@ -572,6 +617,16 @@ bool begin() {
   Serial.printf("[audio] mic gain %d dB, echo cancel %s (%d mic%s), speaker amp %s, mics %.0f mm apart\n",
                 micGain * 3, aecOn ? "on" : "off", aecChans, aecChans == 2 ? "s" : "", ampAllowed ? "allowed" : "OFF", spacingMm);
   return es7210 != 0;
+}
+
+// a 16-bit mono WAV from the robot's flash (FATFS), any sample rate (converted like the server's voice)
+void wavFile(const char* path, float gain) {
+  extern bool wavOpen(const char* path, uint8_t** data, size_t* len, uint32_t* rate);
+  uint8_t* d = nullptr; size_t n = 0; uint32_t rate = 16000;
+  if (!wavOpen(path, &d, &n, &rate)) { Serial.printf("[sound] can't play %s (16-bit mono WAV in the robot's flash)\n", path); return; }
+  if (gain != 1) { int16_t* p = (int16_t*)d; for (size_t i = 0; i < n / 2; i++) p[i] = (int16_t)constrain(p[i] * gain * localGain, -32768.0f, 32767.0f); }
+  static Resampler r; r.start(rate); r.bytes(d, n);
+  free(d);
 }
 
 void printStats() {

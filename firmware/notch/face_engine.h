@@ -98,7 +98,44 @@ class Engine {
   bool mouthOn = false; float mouthOpen = 0, mouthWide = 0, mouthRound = 0; int mouthMode = 1;
   // a small animation over the face: 0 = none, 1 = connecting to Wi-Fi (arcs above the eyes), 2 = thinking (dots)
   uint8_t overlay = 0;
+  // effects that moods and animations from the studio file may NOT show (the sketch's own fx() calls still can):
+  // by default the shock ring, "!" and "?" (they popped up at start-up, on every surprise and while thinking)
+  uint32_t fxBlock = (1u << FX_SHOCK) | (1u << FX_EXCLAIM) | (1u << FX_QUESTION);
   bool isAsleep() const { return sleeping; }
+  // ---- props (robot activities): small pixel-art pictures over the face ----
+  // A sprite: w x h cells, each a palette index (0 = see-through), drawn as squares `scale` px wide.
+  struct Sprite { uint16_t w = 0, h = 0; const uint8_t* px = nullptr; uint32_t pal[16] = {0}; };
+  enum { IN_NONE, IN_POP, IN_FADE, IN_DROP };
+  enum { EASE_LINEAR, EASE_IN, EASE_OUT, EASE_INOUT, EASE_BOUNCE };
+  struct Prop {
+    bool on = false, dying = false; char id[8] = {0}; const Sprite* spr = nullptr; float scale = 5;
+    float x = 0, y = 0, fx = 0, fy = 0, tx = 0, ty = 0, arc = 0; uint32_t m0 = 0, mdur = 0; uint8_t ease = 0;
+    float bobA = 0, bobMs = 1000; float vis = 0, visV = 0, visT = 1; uint8_t mode = IN_POP;
+  };
+  static const int NPROP = 8;
+  Prop props[NPROP];
+  float trackX = 0, trackY = 0; bool tracking = false; char trackId[8] = "";
+  Prop* findProp(const char* id) { for (auto& p : props) if (p.on && !strncmp(p.id, id, 7)) return &p; return nullptr; }
+  void propShow(const char* id, const Sprite* sp, float x, float y, float scale, int mode) {
+    Prop* p = findProp(id);
+    if (!p) for (auto& q : props) if (!q.on) { p = &q; break; }
+    if (!p) p = &props[0];
+    *p = Prop(); p->on = true; strncpy(p->id, id, 7); p->spr = sp; p->x = p->tx = x; p->y = p->ty = y;
+    p->scale = scale > 0 ? scale : 5; p->mode = mode; p->vis = mode == IN_NONE ? 1 : 0; p->visT = 1;
+  }
+  void propImg(const char* id, const Sprite* sp) { if (Prop* p = findProp(id)) p->spr = sp; }
+  void propMove(const char* id, float x, float y, uint32_t ms, int ease, float arc) {
+    Prop* p = findProp(id); if (!p) return;
+    p->fx = p->x; p->fy = p->y; p->tx = x; p->ty = y; p->m0 = nowMs; p->mdur = ms ? ms : 1; p->ease = ease; p->arc = arc;
+  }
+  void propBob(const char* id, float amp, float ms) { if (Prop* p = findProp(id)) { p->bobA = amp; p->bobMs = ms > 50 ? ms : 800; } }
+  void propHide(const char* id, int mode) {          // "*" = all of them
+    for (auto& p : props) if (p.on && (!strcmp(id, "*") || !strncmp(p.id, id, 7))) {
+      if (mode == IN_NONE) p.on = false; else { p.dying = true; p.visT = 0; p.mode = mode == IN_DROP ? IN_POP : mode; }
+    }
+  }
+  void propTrack(const char* id) { strncpy(trackId, id ? id : "", 7); trackId[7] = 0; tracking = trackId[0] != 0; }
+  bool propsBusy() const { for (auto& p : props) if (p.on) return true; return false; }
   const char* moodName() const { return cur >= 0 && cur < (int)moods.size() ? moods[cur].name.c_str() : ""; }
   bool isPlaying() const { return playing >= 0; }
   void sleepNow(uint32_t now) { if (!sleeping && findAnim("Yawn") >= 0 && findMood("asleep") >= 0) { sleeping = true; playByName("Yawn", now); } }
@@ -188,6 +225,11 @@ class Engine {
       mO += (to - mO) * (to > mO ? .6f : .32f);
       mW += ((mouthOn ? mouthWide : 0) - mW) * .3f;
       mR += ((mouthOn ? mouthRound : 0) - mR) * .3f;
+      for (auto& p : props) if (p.on) {          // props: pop / fade / drop in, and out again
+        if (p.mode == IN_FADE) p.vis += (p.visT - p.vis) * .12f;
+        else { p.visV += (p.visT - p.vis) * .2f; p.visV *= .64f; p.vis += p.visV; }
+        if (p.dying && p.vis < .03f) p.on = false;
+      }
       // overlay fades in and out
       if (overlay) { if (ovShown != overlay) { ovShown = overlay; ovT0 = now; } ovAmt += (1 - ovAmt) * .1f; }
       else { ovAmt += (0 - ovAmt) * .12f; if (ovAmt < .01f) { ovAmt = 0; ovShown = 0; } } }
@@ -217,6 +259,16 @@ class Engine {
     if (scanT > 0) scanT -= dt / 900.f;
     if (glitchT > 0) glitchT--;
     nowMs = now; dtMs = dt;
+    for (auto& p : props) if (p.on && p.mdur) {           // props gliding somewhere
+      float q = clampf((float)(now - p.m0) / p.mdur, 0, 1), e = q;
+      if (p.ease == EASE_IN) e = q * q; else if (p.ease == EASE_OUT) e = 1 - (1 - q) * (1 - q);
+      else if (p.ease == EASE_INOUT) e = q * q * (3 - 2 * q);
+      else if (p.ease == EASE_BOUNCE) { float u = q; if (u < .3636f) e = 7.5625f * u * u; else if (u < .7272f) { u -= .5454f; e = 7.5625f * u * u + .75f; }
+        else if (u < .909f) { u -= .8181f; e = 7.5625f * u * u + .9375f; } else { u -= .9545f; e = 7.5625f * u * u + .984375f; } }
+      p.x = p.fx + (p.tx - p.fx) * e; p.y = p.fy + (p.ty - p.fy) * e - p.arc * 4 * q * (1 - q);
+      if (q >= 1) { p.mdur = 0; p.x = p.tx; p.y = p.ty; }
+    }
+    if (tracking) { Prop* t = findProp(trackId); if (t) { trackX = t->x; trackY = t->y + bobOf(*t); } else tracking = false; }
   }
 
   // ---- drawing a frame ----
@@ -320,6 +372,7 @@ class Engine {
     fillEye(0); fillEye(1);
     if (mouthDrawn) fillEye(2);
     if (ovAmt > .01f) drawOverlay();
+    for (auto& p : props) if (p.on && p.spr) drawProp(p);
     // effects (not scaled, like the studio)
     for (auto& s : shocks) ring(SC, SC, s.x, 4, 0xFFFFFF, s.y * .8f);
     for (auto& p : parts) drawPart(p, fgx + jx, fgy + jy);
@@ -336,7 +389,7 @@ class Engine {
     memcpy(T, o.p, sizeof(T));
     TCOL[0] = (o.color >> 16) & 255; TCOL[1] = (o.color >> 8) & 255; TCOL[2] = o.color & 255;
     shape = o.shape < NSHAPE ? o.shape : (uint8_t)SH_ROUND;
-    moodFx = o.fx;
+    moodFx = o.fx & ~fxBlock;
     if (!(moodFx & (1u << FX_BLUSH))) for (size_t i = 0; i < parts.size();) { if (parts[i].f == FX_BLUSH) parts.erase(parts.begin() + i); else i++; }
     int si = (st >= 0 && st < (int)NSTIFF) ? st : 0; stK = STK[si]; stD = STD[si];
   }
@@ -357,7 +410,7 @@ class Engine {
     if (k.kickY) V[Y] += k.kickY * .25f;
     if (k.blink) blinkAt = nowMs ? nowMs : 1;
     if (k.shake > shake) shake = k.shake;
-    for (int f = 0; f < NFX; f++) if (k.fx & (1u << f)) burst(f);
+    for (int f = 0; f < NFX; f++) if (k.fx & (1u << f) & ~fxBlock) burst(f);
   }
 
   // ---------------- eye outlines ----------------
@@ -595,6 +648,24 @@ class Engine {
       }
     }
   }
+  float bobOf(const Prop& p) const { return p.bobA ? p.bobA * sinf(nowMs * 2 * PIF / p.bobMs) : 0; }
+  void drawProp(const Prop& p) {
+    const Sprite& sp = *p.spr; if (!sp.w || !sp.h || !sp.px) return;
+    float v = clampf(p.vis, 0, 1.3f);
+    float cell = p.scale * (p.mode == IN_POP ? v : 1), alpha = p.mode == IN_FADE ? clampf(v, 0, 1) : 1;
+    if (cell < .3f || alpha < .02f) return;
+    float cx = SC + p.x + jx * .3f, cy = SC + p.y + bobOf(p) + jy * .3f;
+    if (p.mode == IN_DROP) cy -= (1 - clampf(v, 0, 1)) * 110;
+    float x0 = cx - sp.w * cell / 2, y0 = cy - sp.h * cell / 2;
+    if (measuring) { touchBox((int)x0 - 1, (int)y0 - 1, (int)(x0 + sp.w * cell) + 2, (int)(y0 + sp.h * cell) + 2); return; }
+    if (y0 + sp.h * cell < cy0 || y0 > cy1 || x0 + sp.w * cell < cx0 || x0 > cx1) return;   // not in this strip
+    for (int j = 0; j < sp.h; j++) {
+      float yy = y0 + j * cell; if (yy + cell < cy0 || yy > cy1) continue;
+      const uint8_t* row = sp.px + j * sp.w;
+      for (int i = 0; i < sp.w; i++) if (row[i]) rect(x0 + i * cell, yy, cell + .35f, cell + .35f, sp.pal[row[i] & 15], alpha);
+    }
+  }
+
   // anti-aliased filled circle (solid colour: overlapping discs of one colour don't get brighter)
   void disc(float cx, float cy, float r, uint32_t col) {
     int y0 = (int)floorf(cy - r - 1), y1 = (int)ceilf(cy + r + 1), x0 = (int)floorf(cx - r - 1), x1 = (int)ceilf(cx + r + 1);

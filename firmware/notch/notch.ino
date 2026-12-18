@@ -51,7 +51,7 @@ static void* tlsCalloc(size_t n, size_t size) {
 }
 static void tlsFree(void* p) { heap_caps_free(p); }
 
-#define FW_VERSION "3.3.0"   // 3.x: the AMOLED robot (camera, servos, echo cancellation, touch); 3.1: TLS memory in PSRAM, face mouth/thinking; 3.2: talk over it; 3.3: life (antics, dancing, lines of its own)
+#define FW_VERSION "3.4.0"   // 3.x: the AMOLED robot (camera, servos, echo cancellation, touch); 3.1: TLS memory in PSRAM, face mouth/thinking; 3.2: talk over it; 3.3: life (antics, dancing, lines of its own); 3.4: activities, dance on request
 const char* fwVersion() { return FW_VERSION; }
 void openSetup();   // restart straight into set-up (below)
 
@@ -429,6 +429,9 @@ void onServerText(const char* p, size_t length) {
     return;
   }
   if (isType(p, "sleep")) { screen::sleep(); return; }
+  if (isType(p, "dance")) { float w = 30; jsonNum(p, "wait_s", w); life::requestDance((uint32_t)(constrain(w, 5.0f, 120.0f) * 1000)); return; }
+  if (isType(p, "life_pack")) { char h[24] = ""; if (jsonStr(p, "hash", h, sizeof(h))) activity::serverHash(h); return; }
+  if (isType(p, "activity")) { char n[32] = ""; if (jsonStr(p, "name", n, sizeof(n))) activity::start(n, millis()); return; }
   if (isType(p, "wake_up")) { screen::poke(); screen::anim("Wake up"); return; }
   if (isType(p, "face_json")) return;   // (reserved: a whole studio face from the server)
 
@@ -562,6 +565,7 @@ void help() {
     "slots <micA> <micB> <ref> | spacing <mm> | flip | dir (direction of the last sound) | duplex on|off | bargein on|off\n"
     "talkover on|off | talkover show (levels while it talks) | talkover db <n> (how much louder than its echo you must be)\n"
     "life | life on|off | life sounds on|off | life every <min s> <max s> | life talk <min> | life do <name|talk> | music show\n"
+    "act (list activities) | act <name> (play one) | act stop | act reload | dance (wait for music and dance) | marks on|off\n"
     "face: list | mood <name> | anim <name> | fx <name> | boop | sleep | doze <s> | brightness <0-255> | face stats\n"
     "      wobble/jelly/tilt/bounce/hz/reach/stretch <n> | feel | kick | imu show|hide|flipx|flipy|swap | paste a studio JSON\n"
     "head: servo | servo on|off | servo center <pan> <tilt> | servo range <pan> <tilt> | servo flip pan|tilt\n"
@@ -831,6 +835,8 @@ void loop() {
   senses();
 
   if (serverStop) { serverStop = false; if (recording) stopRecording(); }
+  // a new activity pack on the server: fetch it while nothing's going on (takes a second or two, once)
+  if (connected && !recording && !speaking && !audio::busy() && activity::wantHash.length()) activity::syncIfNeeded(SERVER_HOST, CLOUD_CA);
 
   // "Hey Notch" heard on the chip
   bool woke = wakeHeard();
