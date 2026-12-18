@@ -31,6 +31,7 @@
 #include "motion.h"
 #include "vision.h"
 #include "touch.h"
+#include "life.h"         // things it does on its own: antics, dancing to music, a line of its own now and then
 #include "wake.h"         // on-device "Hey Notch" (Edge Impulse)
 #include "wifi_keep.h"    // Wi-Fi that reconnects calmly
 #include "secrets.h"      // SERVER_HOST, optional WIFI_SSID / WIFI_PASS (not in git)
@@ -50,7 +51,7 @@ static void* tlsCalloc(size_t n, size_t size) {
 }
 static void tlsFree(void* p) { heap_caps_free(p); }
 
-#define FW_VERSION "3.1.0"   // 3.x: the AMOLED robot (camera, servos, echo cancellation, touch); 3.1: TLS memory in PSRAM, face mouth/thinking
+#define FW_VERSION "3.3.0"   // 3.x: the AMOLED robot (camera, servos, echo cancellation, touch); 3.1: TLS memory in PSRAM, face mouth/thinking; 3.2: talk over it; 3.3: life (antics, dancing, lines of its own)
 const char* fwVersion() { return FW_VERSION; }
 void openSetup();   // restart straight into set-up (below)
 
@@ -91,6 +92,57 @@ volatile uint16_t echoTailMs = ECHO_TAIL_MS;
 bool chimeOn = true;
 bool duplex = false;             // stream the mic while Notch talks (echo-cancelled) instead of silence
 bool bargeIn = true;             // "Hey Notch" while Notch talks cuts it off
+bool talkOverOn = true;          // just talking over Notch (in a hands-free chat) cuts it off too
+bool talkOverShow = false;       // `talkover show`: print the levels it decides on (for tuning)
+float talkOverDb = 10;           // how much louder than Notch's own leftover echo your voice must be
+uint32_t bargeAt = 0;            // when you last talked over it: the mic isn't muted for its echo tail then
+uint32_t lastHuman = 0;          // when someone last talked to it, touched it or pressed its button (life.h)
+
+// ======================================================================= talking over Notch
+// While Notch answers in a hands-free chat the echo-cancelled mic keeps listening. Its own voice mostly cancels out,
+// and what's left stays a fairly steady amount below the speaker copy. You talking makes the mic much louder than
+// that: louder than Notch's leftover echo by talkOverDb for ~0.2 s = you. Then Notch stops, the last ~0.9 s of what
+// the mic heard (the start of your sentence) goes to the server, and the chat carries on. Notch's own voice never
+// goes to the server (it still gets silence while Notch talks), so it can't answer itself.
+namespace talkover {
+  const int KEEP = 16000;          // the last 1 s of mic while Notch talks (PSRAM)
+  int16_t* ring = nullptr; int pos = 0; bool full = false;
+  float gap = -20;                 // its leftover echo: mic minus speaker copy, in dB (learned while it talks)
+  int hot = 0; uint32_t since = 0, lastShow = 0;
+  float db(const int16_t* p, int n) { double q = 0; for (int i = 0; i < n; i++) q += (double)p[i] * p[i]; return 10 * log10f((float)(q / n) / 1073741824.0f + 1e-12f); }
+  void reset() { hot = 0; since = 0; pos = 0; full = false; }
+  // one 32 ms block of echo-cancelled mic while Notch talks; true = you're talking over it
+  bool feed(const int16_t* p, int n) {
+    if (!ring) ring = (int16_t*)ps_malloc(KEEP * 2);
+    if (!ring) return false;
+    if (!since) since = millis();
+    for (int i = 0; i < n; i++) { ring[pos++] = p[i]; if (pos == KEEP) { pos = 0; full = true; } }
+    float nearDb = db(p, n), refDb = audio::slotDb[audio::slotRef];
+    bool settling = millis() - since < 700;          // the echo canceller adapts at the start of each reply
+    float floorDb = fmaxf(refDb + gap, -50);         // what its own leftover echo sounds like right now
+    float excess = nearDb - floorDb;
+    if (!settling && hot == 0 && refDb > -45) gap += ((nearDb - refDb) - gap) * 0.05f;   // keep learning it
+    gap = constrain(gap, -40.0f, -3.0f);
+    hot = (!settling && excess > talkOverDb && nearDb > -42) ? hot + 1 : 0;
+    if (talkOverShow && millis() - lastShow > 150) {
+      lastShow = millis();
+      Serial.printf("[talk-over] mic %5.1f dB | speaker copy %5.1f dB | its leftover echo %5.1f dB | you +%4.1f dB %s\n",
+                    nearDb, refDb, floorDb, excess, settling ? "(settling)" : hot ? "<- you?" : "");
+    }
+    return hot >= 6;                                   // ~0.2 s in a row
+  }
+  // hands the last `ms` the mic heard to send(ptr, count), oldest first
+  template <typename F> void sendLast(int ms, F send) {
+    int have = full ? KEEP : pos, want = min(min(KEEP, ms * 16), have);
+    int start = pos - want; if (start < 0) start += KEEP;
+    static int16_t piece[512];
+    for (int done = 0; done < want;) {
+      int m = min(512, want - done);
+      for (int i = 0; i < m; i++) piece[i] = ring[(start + done + i) % KEEP];
+      send(piece, m); done += m;
+    }
+  }
+}
 float volumeDb = VOLUME_REF_DB;
 bool micMuted = false;
 uint32_t statusDue = 0;
@@ -195,6 +247,7 @@ void startRecording(StartKind kind = START_PLAIN) {
   ws->sendTXT(msg);
   recording = true;
   recStart = millis();
+  lastHuman = recStart;
   peak = 0;
   screen::poke();
   if (mode == CMD) Serial.println("Listening...");
@@ -299,6 +352,10 @@ void onDeviceConfig(const char* p) {
   // new on this robot (an older server doesn't send them)
   if (jsonNum(p, "duplex", v)) duplex = v != 0;
   if (jsonNum(p, "barge_in", v)) bargeIn = v != 0;
+  if (jsonNum(p, "talk_over", v)) talkOverOn = v != 0;
+  if (jsonNum(p, "life", v)) life::on = v != 0;
+  if (jsonNum(p, "life_sounds", v)) life::sounds = v != 0;
+  if (jsonNum(p, "muse_min", v)) life::museMin = (int)v;
   if (jsonNum(p, "camera", v)) vision::on = v != 0;
   if (jsonNum(p, "servos", v)) motion::enabled = v != 0;
   if (jsonNum(p, "checkin_min", v)) vision::checkinMin = (int)v;
@@ -376,7 +433,7 @@ void onServerText(const char* p, size_t length) {
   if (isType(p, "face_json")) return;   // (reserved: a whole studio face from the server)
 
   Serial.printf("[server] %.*s\n", (int)min<size_t>(length, 300), p);
-  if (isType(p, "transcript")) { openTurn(); screen::mood("thinking", 20000); motion::moodLean("thinking"); }
+  if (isType(p, "transcript")) { lastHuman = millis(); openTurn(); screen::mood("thinking", 20000); motion::moodLean("thinking"); }
   if (isType(p, "reply")) replyAt = millis();
   if (isType(p, "ignored") || isType(p, "error") || isType(p, "stop")) closeTurn();
   {  // the emotion Haiku picked
@@ -503,6 +560,8 @@ void help() {
     "k = wake word on/off, d = wake scores, u = mic mute, + / - = volume, r = forget Wi-Fi (set-up network)\n"
     "status | audio | audio test | amp on|off | aec on|off | aec 1|2 | gain <0-14> | refgain <0-14> | refinput <1-4>\n"
     "slots <micA> <micB> <ref> | spacing <mm> | flip | dir (direction of the last sound) | duplex on|off | bargein on|off\n"
+    "talkover on|off | talkover show (levels while it talks) | talkover db <n> (how much louder than its echo you must be)\n"
+    "life | life on|off | life sounds on|off | life every <min s> <max s> | life talk <min> | life do <name|talk> | music show\n"
     "face: list | mood <name> | anim <name> | fx <name> | boop | sleep | doze <s> | brightness <0-255> | face stats\n"
     "      wobble/jelly/tilt/bounce/hz/reach/stretch <n> | feel | kick | imu show|hide|flipx|flipy|swap | paste a studio JSON\n"
     "head: servo | servo on|off | servo center <pan> <tilt> | servo range <pan> <tilt> | servo flip pan|tilt\n"
@@ -527,6 +586,9 @@ bool audioCommand(const String& c) {
   if (c == "dir") { Serial.printf("loudest sound in the last 1.2 s: %.0f deg (90 = in front)\n", audio::direction(audio::histPos)); return true; }
   if (c == "duplex on" || c == "duplex off") { duplex = c == "duplex on"; Serial.printf("duplex %s\n", duplex ? "on" : "off"); return true; }
   if (c == "bargein on" || c == "bargein off") { bargeIn = c == "bargein on"; Serial.printf("barge-in %s\n", bargeIn ? "on" : "off"); return true; }
+  if (c == "talkover on" || c == "talkover off") { talkOverOn = c == "talkover on"; Serial.printf("talking over Notch stops it: %s\n", talkOverOn ? "on" : "off"); return true; }
+  if (c == "talkover show") { talkOverShow = !talkOverShow; Serial.printf("talk-over levels %s (shown while Notch talks in a chat)\n", talkOverShow ? "on" : "off"); return true; }
+  if (c.startsWith("talkover db ")) { talkOverDb = constrain(c.substring(12).toFloat(), 3.0f, 30.0f); Serial.printf("talk-over: your voice must be %.0f dB above its leftover echo\n", talkOverDb); return true; }
   return false;
 }
 void command(String c) {
@@ -559,7 +621,7 @@ void command(String c) {
     audio::printStats(); vision::printSettings(); motion::printSettings();
     return;
   }
-  if (audioCommand(c) || screen::command(c) || motion::command(c) || vision::command(c) || touch::command(c)) return;
+  if (audioCommand(c) || screen::command(c) || motion::command(c) || vision::command(c) || touch::command(c) || life::command(c)) return;
   Serial.println("Unknown command. Type help");
 }
 void readSerial() {
@@ -593,7 +655,7 @@ void senses() {
       snprintf(m, sizeof(m), "{\"type\":\"presence\",\"state\":\"arrived\",\"away_s\":%ld}", (long)e.a);
       wsSend(m);
       Serial.printf("[cam] someone sat down (away %ld s)\n", (long)e.a);
-      screen::poke(); screen::mood("happy", 3000); motion::gesture(motion::G_PERK);
+      screen::poke(); life::arrived(now);
       arrivalPhotoAt = now + 1500;           // once they've settled
       spellUntil = now + 30000;              // and keep an eye on them for a bit
     } else if (e.k == vision::EV_PHOTO_FAIL) {
@@ -602,7 +664,7 @@ void senses() {
       snprintf(m, sizeof(m), "{\"type\":\"presence\",\"state\":\"left\",\"stayed_s\":%ld}", (long)e.a);
       wsSend(m);
       Serial.printf("[cam] nobody here any more (stayed %ld s)\n", (long)e.a);
-      screen::mood("sad", 2500);
+      life::left(now);
     }
   }
   if (arrivalPhotoAt && (int32_t)(now - arrivalPhotoAt) >= 0 && vision::requestPhoto("arrived")) arrivalPhotoAt = 0;
@@ -646,6 +708,7 @@ void senses() {
   // touch
   touch::TEv te;
   while (touch::evQ && xQueueReceive(touch::evQ, &te, 0) == pdTRUE) {
+    lastHuman = now;
     if (te == touch::T_TAP) {
       screen::boop();
       if (alarmOn) alarmStop("touch");
@@ -689,12 +752,16 @@ void senses() {
   screen::overlay = connecting ? 1 : thinking ? 2 : 0;
   if (connecting) motion::attend(motion::S_SERVER, 0, 12, 400);   // eyes up at the Wi-Fi arcs, "looking for it"
   // the mouth follows Notch's voice (not its chime or alarm)
-  bool voice = speaking || audio::voiceBusy();
+  bool voice = speaking || audio::voiceBusy() || life::humming(now);
   screen::mouthOn = voice;
   screen::mouthOpen = voice ? audio::lipOpen : 0;
   screen::mouthWide = voice ? audio::lipWide : 0;
   screen::mouthRound = voice ? audio::lipRound : 0;
-  screen::talk = spk ? audio::spkEnv : 0;
+  screen::talk = spk ? audio::spkEnv : motion::beatPulse * .8f;    // dancing: the eyes bounce on the beat
+  // things it does on its own (not while it's busy with you)
+  life::Ctx lc{now, recording || speaking || audio::voiceBusy() || turnOpen || connecting || alarmOn || touch::down,
+               micMuted, connected, now - lastHuman};
+  life::tick(lc);
   motion::talkBob = spk ? audio::spkEnv : 0;
   screen::listen = recording && !spk ? audio::micEnv : 0;
   motion::asleep = screen::eng.isAsleep() && !talkingNow;
@@ -737,6 +804,8 @@ void setup() {
   motion::begin();
   touch::begin();
   vision::begin();
+  life::begin();
+  life::send = [](const char* m) { wsSend(m); };
   bootSequence();
   wakeBegin();
 
@@ -814,7 +883,7 @@ void loop() {
   bool tapped = pressed && !lastPressed && millis() - lastEdge > 300;
   if (pressed != lastPressed) lastEdge = millis();
   lastPressed = pressed;
-  if (tapped) screen::poke();
+  if (tapped) { screen::poke(); lastHuman = millis(); }
   if (alarmOn && tapped) { alarmStop("button"); return; }
 
   // microphone audio: 32 ms blocks from the mic task (echo-cancelled, both mics)
@@ -827,6 +896,19 @@ void loop() {
     // deaf while Notch talks (and its room echo just after), unless duplex: then the echo-cancelled mic goes out
     bool spk = speaking || audio::busy();
     bool echo = !duplex && (spk || millis() - audio::lastSoundMs < (uint32_t)echoTailMs + 100 || millis() - speakEndMs < echoTail);
+    if (millis() - bargeAt < 2500 && !spk) echo = false;   // just talked over it: the echo canceller handles the tail
+    // talking over Notch: it stops, and your words so far go to the server
+    if (spk && recording && mode == LIVE && talkOverOn && audio::aecOn && !duplex && voiceOn()) {
+      if (talkover::feed(pcm, n)) {
+        Serial.println("[talk-over] you talked over Notch: it stops and listens");
+        cutSpeech();
+        bargeAt = millis();
+        screen::poke();
+        talkover::sendLast(900, [](const int16_t* p, int m) { ws->sendBIN((uint8_t*)p, m * sizeof(int16_t)); });
+        talkover::reset();
+        continue;                           // this block was in what just went out
+      }
+    } else talkover::reset();
     if (recording) {
       for (int i = 0; i < n; i++) if (abs(pcm[i]) > peak) peak = abs(pcm[i]);
       if (echo) memset(pcm, 0, n * sizeof(int16_t));

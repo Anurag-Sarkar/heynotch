@@ -330,6 +330,117 @@ void speakerTask(void*) {
   }
 }
 
+// ======================================================================= music (so Notch can dance)
+// Music = sound that keeps going (few quiet gaps, unlike talking) AND has a beat: the "something got louder" moments
+// repeat at a steady period. Every 0.5 s it looks at the last 6 s: how much of it was sound, and how strongly the
+// onsets repeat at 60-190 BPM (autocorrelation). Three yes-es in a row = music; four no-s = it stopped.
+// While music plays, lastBeatMs follows the onsets that land near where the next beat should be.
+volatile bool music = false;
+volatile uint32_t beatMs = 500, lastBeatMs = 0;
+volatile float musicScore = 0, musicActive = 0;
+bool musicShow = false;
+float musicMinDb = -52;                     // quieter than this counts as a gap
+const int MH = 192;                         // 6.1 s of 32 ms blocks
+static float onsetH[MH], levH[MH];
+static int mhPos = 0, mhCount = 0, musicRun = 0, musicOff = 0;
+static float prevDbM = -90, onMean = 0, onVar = 1;
+void musicFeed(float db, uint32_t now) {
+  float on = fmaxf(0, db - prevDbM); prevDbM = db;
+  onsetH[mhPos] = on; levH[mhPos] = db; mhPos = (mhPos + 1) % MH;
+  onMean += (on - onMean) * .05f; onVar += ((on - onMean) * (on - onMean) - onVar) * .05f;
+  // follow the beat: a clear onset near where the next beat is due
+  if (music) {
+    uint32_t since = now - lastBeatMs;
+    if (on > onMean + 2 * sqrtf(onVar) && db > musicMinDb && since > beatMs * 6 / 10) lastBeatMs = now;
+    else if (since > beatMs * 3 / 2) lastBeatMs += beatMs;   // no clear hit: keep the beat going
+  }
+  if (++mhCount < 16) return;
+  mhCount = 0;
+  int active = 0; float mean = 0;
+  for (int i = 0; i < MH; i++) { if (levH[i] > musicMinDb) active++; mean += onsetH[i]; }
+  mean /= MH;
+  static float x[MH];
+  double s0 = 0;
+  for (int i = 0; i < MH; i++) { x[i] = onsetH[(mhPos + i) % MH] - mean; s0 += x[i] * x[i]; }
+  float best = 0; int bestLag = 16; float rl[32] = {0};
+  if (s0 > 1e-3) for (int lag = 10; lag <= 31; lag++) {
+    double r = 0; for (int i = lag; i < MH; i++) r += x[i] * x[i - lag];
+    rl[lag] = (float)(r / s0);
+    if (rl[lag] > best) { best = rl[lag]; bestLag = lag; }
+  }
+  // a beat at half speed always looks strong too (every 2nd beat lines up): prefer the faster one when it's close
+  int half = (bestLag + 1) / 2;
+  for (int h = half - 1; h <= half + 1; h++) if (h >= 10 && h < bestLag && rl[h] >= best * .6f) { bestLag = h; break; }
+  float frac = (float)active / MH;
+  musicActive = frac; musicScore = best;
+  bool yes = frac > .82f && best > .28f;
+  musicRun = yes ? musicRun + 1 : 0;
+  if (!music && musicRun >= 3) { music = true; beatMs = bestLag * 32; lastBeatMs = now; musicOff = 0; }
+  else if (music) {
+    if (frac < .55f || best < .12f) { if (++musicOff >= 4) music = false; }
+    else { musicOff = 0; if (best > .25f) beatMs = (uint32_t)(beatMs * .7f + bestLag * 32 * .3f); }
+  }
+  if (musicShow) Serial.printf("[music] sound %.0f%% of the time | beat strength %.2f at %d BPM | %s\n", frac * 100, best,
+                               60000 / (bestLag * 32), music ? "MUSIC" : "no music");
+}
+
+// ======================================================================= little sounds of its own (life.h)
+// a hum: soft sine with a slow start and end, a touch of 2nd harmonic and vibrato, like "mmm-mm-mmm"
+void hum(const float (*notes)[2], int count, float volume) {
+  static int16_t buf[256];
+  float ph = 0, ph2 = 0, vib = 0;
+  for (int n = 0; n < count; n++) {
+    float f = notes[n][0]; int total = (int)(RATE * notes[n][1]);
+    for (int i = 0; i < total; i += 256) {
+      int m = min(256, total - i);
+      for (int j = 0; j < m; j++) {
+        int k = i + j;
+        float env = fminf(1.0f, fminf(k / (RATE * .04f), (total - k) / (RATE * .07f)));
+        if (f <= 0) env = 0;                                 // a rest
+        vib += 2 * PI * 5.2f / RATE;
+        float ff = f * (1 + .012f * sinf(vib));
+        ph += 2 * PI * ff / RATE; if (ph > 2 * PI) ph -= 2 * PI;
+        ph2 += 4 * PI * ff / RATE; if (ph2 > 2 * PI) ph2 -= 2 * PI;
+        buf[j] = (int16_t)((sinf(ph) + .3f * sinf(ph2)) * volume * env * .75f);
+      }
+      push16k(buf, m);
+    }
+  }
+}
+// a pitch glide (hiccup "hic", the "ah" before a sneeze)
+void glide(float f0, float f1, float dur, float volume, float noiseMix = 0) {
+  static int16_t buf[256];
+  int total = (int)(RATE * dur); float ph = 0, lp = 0;
+  for (int i = 0; i < total; i += 256) {
+    int m = min(256, total - i);
+    for (int j = 0; j < m; j++) {
+      int k = i + j; float t = (float)k / total;
+      float env = fminf(1.0f, fminf(k / (RATE * .01f), (total - k) / (RATE * .03f)));
+      float f = f0 + (f1 - f0) * t;
+      ph += 2 * PI * f / RATE; if (ph > 2 * PI) ph -= 2 * PI;
+      float nz = (float)(esp_random() & 0xFFFF) / 32768.0f - 1; lp += (nz - lp) * .35f;
+      buf[j] = (int16_t)(((1 - noiseMix) * (sinf(ph) + .4f * sinf(2 * ph)) * .7f + noiseMix * lp * 1.6f) * volume * env);
+    }
+    push16k(buf, m);
+  }
+}
+// "choo": a burst of breathy noise, loud at the start and fading
+void choo(float dur, float volume) {
+  static int16_t buf[256];
+  int total = (int)(RATE * dur); float lp = 0, hp = 0, prev = 0;
+  for (int i = 0; i < total; i += 256) {
+    int m = min(256, total - i);
+    for (int j = 0; j < m; j++) {
+      int k = i + j;
+      float env = fminf(1.0f, k / (RATE * .008f)) * expf(-3.2f * k / total);
+      float nz = (float)(esp_random() & 0xFFFF) / 32768.0f - 1;
+      lp += (nz - lp) * .55f; hp = lp - prev; prev = lp;      // a "ch" band: not too hissy, not too dull
+      buf[j] = (int16_t)((hp * 1.4f + lp * .5f) * volume * env);
+    }
+    push16k(buf, m);
+  }
+}
+
 void micTask(void*) {
   aec_handle_t* aec = nullptr;
   int aecMadeCh = 0;
@@ -394,10 +505,11 @@ void micTask(void*) {
     if (db < bg) bg = bg * 0.8f + db * 0.2f; else bg += 0.03f;
     bool spkNear = recent;                              // don't react to Notch's own voice
     uint32_t now = millis();
-    if (!spkNear && db > -38 && db - bg > 16 && now - lastOnset > 3000) {
+    if (!spkNear) musicFeed(db, now);                  // music (dancing): not while Notch itself makes sound
+    if (!spkNear && !music && db > -38 && db - bg > 16 && now - lastOnset > 3000) {
       lastOnset = now; onsetDb = db; onsetPos = histPos; onsetFlag = true;
     }
-    if (!spkNear && db > -52 && db - bg > 9) voiceRun += 32; else voiceRun = max(0, voiceRun - 16);
+    if (!spkNear && !music && db > -52 && db - bg > 9) voiceRun += 32; else voiceRun = max(0, voiceRun - 16);
     if (voiceRun >= 320 && now - lastVoice > 6000) { lastVoice = now; voicePos = histPos; voiceFlag = true; voiceRun = 0; }
     xStreamBufferSend(micStream, mono, blk * 2, 0);    // full (sketch busy): drop, never block the mics
   }

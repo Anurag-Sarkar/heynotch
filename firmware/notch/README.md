@@ -17,6 +17,7 @@ On top of that:
 | Head | Pan and tilt servos. The eyes move first and the head follows with a soft, springy overshoot. It nods, shakes, wiggles and perks up, bobs while it talks, breathes, droops when sad or asleep, and looks around when bored. |
 | Camera | Person detection on the Grove Vision AI V2. It notices when someone **sits down** and when they **leave**, and follows you in spells. It sends **photos** to the server on arrival, every ~30 min while you're there, and whenever the server asks. |
 | Touch | Tap = boop. Hold = start talking. Stroke = petting (the eyes follow your finger). |
+| Life | When nothing's going on, every 25-70 s it does something on its own: looks around, a curious tilt, stretches, hums a tune, sneezes, hiccups, daydreams, wiggles, blinks, peeks, dozes off when left alone. **Music playing → it dances** (head bobs on the beat, sways, eyes bounce, music notes). Someone sits down → a greeting; a face very close → "peekaboo"; you've sat there a long time → a check-in; you leave → it looks sad. Now and then it asks the server for **a line of its own** (a joke, a fun fact, "nice song!"): Haiku writes it, at most one every 20 min, never in quiet hours. No SD card needed. |
 
 The robot only reports what it sees and hears. **The server decides what to do with it**: the morning brief when it's you, "here's what you missed" after you come back, "time to sleep" at night, noticing you look tired. The server doesn't handle these new messages yet (see "Talking to the server"). That's the software part, done next, without reflashing.
 
@@ -93,6 +94,17 @@ Type `help` for the full list.
 - `spacing <mm>`, `flip`, `dir`
 - `duplex on|off`: send the echo-cancelled mic while Notch talks, instead of silence
 - `bargein on|off`: whether "Hey Notch" can cut Notch off
+- `talkover on|off`: in a hands-free chat, just talking over Notch stops it and it listens (default on)
+- `talkover show`: while Notch talks, print the mic level, the speaker copy, its leftover echo and how much louder you are
+- `talkover db <n>`: how much louder than its leftover echo your voice must be (default 10; higher = harder to trigger)
+
+**Life**
+
+- `life` (what it's doing, and the list), `life on|off`, `life sounds on|off` (hum, sneeze, hiccups)
+- `life every <min s> <max s>` (how often it does something on its own, default 25-70)
+- `life talk <min>` (how often it asks for a line of its own, default 30; 0 = never), `life do talk` (ask now)
+- `life do <name>`: do one now (e.g. `life do sneeze`, `life do hum`)
+- `music show`: what the music detector hears every 0.5 s (how much of it is sound, how strong the beat is)
 
 **Face**
 
@@ -138,6 +150,7 @@ An older server ignores everything new, so this firmware works with today's serv
 | `{"type":"photo","reason":"arrived\|checkin\|asked","id":"...","mime":"image/jpeg","w":240,"h":240,"present":true,"data":"<base64>"}` | A photo is taken. `id` echoes a `photo_request`. While muted, no photos are sent. |
 | `{"type":"photo","id":"...","error":"no camera\|muted\|busy\|offline\|no picture\|too big"}` | A photo it couldn't take or send. Every `photo_request` gets exactly one answer. Ids may only use letters, digits, `-` and `_`. |
 | `{"type":"event","what":"petted\|picked_up\|shaken"}` | Touch / motion sensor |
+| `{"type":"muse","why":"idle\|sitting_long\|music\|asked","present":true,"music":false,"present_min":40}` | It's idle: the server may answer with a line of its own (MUSE / MUSE_MIN_GAP_MIN in .env) |
 | `wake` gains `"doa"` and `"barge_in"` | Direction of "Hey Notch" (90 = in front, -1 = unclear), and whether it cut Notch off |
 | `start` from touch-and-hold has no `wake` field | It's a plain hands-free chat. After "Hey Notch" said over Notch's own voice it's `"wake":true,"preroll":false` (no audio from before the beep). |
 | `status` gains `hw`, `psram`, `battery`, `charging`, `usb`, `camera`, `present`, `servos`, `touch`, `face_fps`, `cam_fps` | Every 30 s |
@@ -152,7 +165,7 @@ An older server ignores everything new, so this firmware works with today's serv
 | `{"type":"gesture","name":"nod\|shake\|wiggle\|perk\|lookaround"}` | Head gesture |
 | `{"type":"photo_request","id":"abc"}` | Take a photo now: the answer is a `photo` with that id |
 | `{"type":"sleep"}` / `{"type":"wake_up"}` | Doze off / wake up |
-| `device_config` gains `duplex`, `barge_in`, `camera`, `servos`, `checkin_min`, `away_s`, `follow` (`off\|spells\|always`), `brightness` | Settings from the website |
+| `device_config` gains `duplex`, `barge_in`, `talk_over`, `camera`, `servos`, `checkin_min`, `away_s`, `follow` (`off\|spells\|always`), `brightness`, `life`, `life_sounds`, `muse_min` | Settings from the website |
 
 **For the software part:** the server should handle `presence` and `photo`:
 

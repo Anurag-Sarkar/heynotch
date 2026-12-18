@@ -23,6 +23,7 @@
 #include <Preferences.h>
 #include "board.h"
 #include "screen.h"
+#include "audio.h"              // the music beat, for dancing
 
 namespace motion {
 
@@ -49,6 +50,11 @@ volatile float talkBob = 0;                    // 0..1 Notch's voice
 volatile float moodPitch = 0;                  // droop (-) / perk (+) from the mood
 volatile uint32_t moodPitchUntil = 0;
 volatile bool asleep = false;
+// dancing (life.h turns it on while music plays): the head bobs on each beat and sways side to side every two beats,
+// locked to the beat audio.h hears; beatPulse (0..1, peaks on the beat) is for the eyes to bounce with
+volatile bool dancing = false;
+volatile float beatPulse = 0;
+float dancePhase = 0, danceAmt = 0; uint32_t seenBeat = 0;
 uint32_t lastMove = 0, nextWander = 0;
 bool attached = false;
 
@@ -170,6 +176,22 @@ void task(void*) {
     float bob = talkBob * 2.5f * sinf(breathT * 2 * PI * 2.6f);
     float breathe = (asleep ? 2.0f : 1.0f) * sinf(breathT * 2 * PI * (asleep ? 0.18f : 0.25f));
     // never past the range set for this robot (the spring overshoots a little, gestures add on top)
+    // dancing: a phase that runs at the beat's speed and is nudged onto each beat heard
+    danceAmt += ((dancing ? 1.f : 0.f) - danceAmt) * .06f;
+    if (danceAmt > .01f) {
+      float period = fmaxf(.25f, audio::beatMs / 1000.f);
+      dancePhase += dt / period;
+      if (audio::lastBeatMs != seenBeat) {           // a new beat: pull the phase towards a whole number
+        seenBeat = audio::lastBeatMs;
+        float err = dancePhase - roundf(dancePhase);
+        dancePhase -= err * .35f;
+      }
+      if (dancePhase > 1000) dancePhase -= 1000;
+      float c = cosf(2 * PI * dancePhase);           // 1 on the beat
+      beatPulse = danceAmt * powf(fmaxf(0, c), 3);
+      gp += danceAmt * (-5.5f * fmaxf(0, c) + 1.5f);                 // a nod down on every beat
+      gy += danceAmt * 9 * sinf(PI * dancePhase);                    // sway: one side, then the other, every 2 beats
+    } else beatPulse = 0;
     float outYaw = constrain(headYaw + gy, -panRange, panRange);
     float outPitch = constrain(headPitch + gp + bob + breathe, -tiltRange, tiltRange);
 
@@ -181,7 +203,7 @@ void task(void*) {
     screen::lookOn = any && !active(S_WANDER);
 
     // 5. servos
-    bool moving = fabsf(velYaw) > 4 || fabsf(velPitch) > 4 || gest != G_NONE || talkBob > 0.05f;
+    bool moving = fabsf(velYaw) > 4 || fabsf(velPitch) > 4 || gest != G_NONE || talkBob > 0.05f || danceAmt > .01f;
     if (moving) { lastMove = now; imu::quietUntil = now + 300; }
     if (!enabled) { servoPower(false); continue; }
     if (moving || hold || now - lastMove < 2500) {
