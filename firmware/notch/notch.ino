@@ -38,8 +38,19 @@
 #include "identity.h"     // serial + this robot's own key
 #include "ble_setup.h"    // set-up over Bluetooth LE
 #include "wifi_setup.h"   // "Notch-XXXXXX" set-up network
+#include "mbedtls/platform.h"
 
-#define FW_VERSION "3.0.0"   // 3.x: the AMOLED robot (camera, servos, echo cancellation, touch)
+// The secure connection (TLS) needs ~40 KB while it connects and keeps ~33 KB of buffers after. This core keeps all
+// of that in the small fast internal memory, which the screen, audio and Wi-Fi also need: once it's broken into
+// pieces the robot can't reconnect ("[ws] disconnected, retrying..." over and over). So TLS uses the 8 MB PSRAM
+// instead (falls back to internal memory only if PSRAM is ever full). Same as Espressif's own "external memory" option.
+static void* tlsCalloc(size_t n, size_t size) {
+  void* p = heap_caps_calloc(n, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  return p ? p : heap_caps_calloc(n, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+static void tlsFree(void* p) { heap_caps_free(p); }
+
+#define FW_VERSION "3.1.0"   // 3.x: the AMOLED robot (camera, servos, echo cancellation, touch); 3.1: TLS memory in PSRAM, face mouth/thinking
 const char* fwVersion() { return FW_VERSION; }
 void openSetup();   // restart straight into set-up (below)
 
@@ -703,6 +714,7 @@ void setup() {
   Serial.begin(115200);
   delay(800);
   Serial.printf("\n=== Notch %s (AMOLED) ===\n", FW_VERSION);
+  if (ESP.getPsramSize()) { mbedtls_platform_set_calloc_free(tlsCalloc, tlsFree); Serial.println("[tls] secure connection memory: PSRAM"); }
   board::begin();
   board::scan();
   prefs.begin("notch", false);
