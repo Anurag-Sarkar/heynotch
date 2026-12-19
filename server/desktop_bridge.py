@@ -333,7 +333,8 @@ class Client:
 
     async def call(self, exposed: str, args: dict):
         """Run a tool on this computer. Returns text, or a list of content blocks when there are images."""
-        real, _, timeout = self.tools[exposed]
+        real, d, timeout = self.tools[exposed]
+        args = _coerce(args, d.get("input_schema"))
         cid = f"c{next(self._ids)}"
         self.tool_at = time.time()
         loop = asyncio.get_running_loop()
@@ -382,6 +383,43 @@ class Client:
 
 
 Desktop = Client          # older name, used by mcp_client.py
+
+
+def _coerce(args, schema) -> dict:
+    """Haiku now and then writes a list as the text of a list ('["/Users/me/a.png"]'), a number as "80" or yes/no as
+    "false". Turn each argument into what the tool's schema says, before the call goes to the computer: an older
+    Notch Desktop read '["…"]' as ONE path and failed ("… is outside the folders Notch may use"), so conversions,
+    moves and renames failed now and then, each with a "… failed" alert even when the retry worked."""
+    if not isinstance(args, dict):
+        return {}
+    props = (schema or {}).get("properties") or {}
+    out = dict(args)
+    for k, v in args.items():
+        p = props.get(k) if isinstance(props.get(k), dict) else {}
+        kind = p.get("type")
+        if not isinstance(v, str) or not kind:
+            continue
+        s = v.strip()
+        if kind in ("array", "object"):
+            if s[:1] in ("[", "{"):
+                try:
+                    j = json.loads(s)
+                    if isinstance(j, list if kind == "array" else dict):
+                        out[k] = j
+                        continue
+                except ValueError:
+                    pass                      # not JSON: a name that starts with a bracket
+            if kind == "array" and (p.get("items") or {}).get("type", "string") == "string":
+                out[k] = [v]                  # one item on its own
+        elif kind in ("number", "integer"):
+            try:
+                n = float(s)
+                out[k] = int(n) if kind == "integer" and n.is_integer() else n
+            except ValueError:
+                pass
+        elif kind == "boolean" and s.lower() in ("true", "false"):
+            out[k] = s.lower() == "true"
+    return out
 
 
 # ---------------- computer jobs that take a while ("parked") ----------------
