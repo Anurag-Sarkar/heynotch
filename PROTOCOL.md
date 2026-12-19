@@ -187,6 +187,8 @@ morning (05:00–12:00). Clients show it as a card on Home, dismissable for the 
 
 ### Snip and ask, meetings (computers)
 - `ask` may carry `images: [{media_type, data}]` (base64, at most 4): Notch looks at them with the question.
+  A snip also carries `snip: "<path of its file>"` (the text names it too), so tools can use it ("make this a PDF").
+  Without `snip`, the server tells Notch a desktop's picture isn't a file it can convert or save.
 - Meetings: the computer uploads the recording in pieces: `meeting_upload {id, seq, data (base64), last, format:
   "wav"|"m4a", title?, started}`. The server answers `meeting_status {id, stage: "received"|"transcribing"|
   "summarizing"|"done"|"error", error?, title?, summary?, transcript?}` to that computer, and a `job` alert when done.

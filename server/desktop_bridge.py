@@ -596,16 +596,17 @@ def history(limit: int = 50) -> list:
     return out[-max(1, min(int(limit or 50), 200)):]
 
 
-async def _answer(c: Client, msg: dict, text: str, images: list | None = None, spoken: bool = False):
+async def _answer(c: Client, msg: dict, text: str, images: list | None = None, spoken: bool = False, note: str = ""):
     """spoken: he SAID it (the mic in the app). Asked by voice on a computer, the robot says the answer out loud too:
-    talking to Notch always gets Notch's voice, whichever mic heard it (typing stays quiet)."""
+    talking to Notch always gets Notch's voice, whichever mic heard it (typing stays quiet).
+    note: for Notch only, after his words (not in the activity log)."""
     import brain
     import brief
     import hub
     activity.log("heard", f"(typed on {c.label}) {text}")
     brief.typed.set(True)                 # not him at the desk: no "welcome back" on the robot
     try:
-        emotion, reply = await brain.reply(text, images=images)
+        emotion, reply = await brain.reply(text + note, images=images)
     except Exception as e:
         activity.log("error", f"{c.label}: question failed: {e!r}")
         await c.send({"type": "answer", "id": msg.get("id"), "error": str(e) or e.__class__.__name__})
@@ -618,11 +619,21 @@ async def _answer(c: Client, msg: dict, text: str, images: list | None = None, s
         asyncio.create_task(hub.speak(reply))
 
 
+# A snip from a Notch Desktop that sends only its picture (before snips came with their file, msg["snip"]): Notch
+# could see it but had nothing to convert, so it called convert_file with no file ("No file given") and offered to try
+# again. Say so up front, so it explains instead of failing.
+SNIP_NO_FILE = ("\n\n(system: the picture is the part of his screen he snipped. It isn't saved as a file your tools "
+                "can reach, so it can't be converted, saved or edited. If he wants it as a file, tell him that and ask "
+                "him to take it as a normal screenshot (on a Mac, Cmd+Shift+4 saves it on his Desktop), then use that "
+                "file.)")
+
+
 async def _ask(c: Client, msg: dict):
     text = str(msg.get("text") or "").strip()[:4000]
     images = [i for i in (msg.get("images") or []) if isinstance(i, dict) and i.get("data")][:4]
     if text or images:
-        await _answer(c, msg, text or "What's this?", images)
+        no_file = images and c.kind == "desktop" and not msg.get("snip")     # a desktop's pictures are snips
+        await _answer(c, msg, text or "What's this?", images, note=SNIP_NO_FILE if no_file else "")
 
 
 _voice_msgs: dict = {}      # (client, message id) -> {"stream", "pcm", "at"}: voice messages streaming in (mic button)
